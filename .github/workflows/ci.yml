@@ -18,3 +18,5 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Change this machine's real hosts file and put it back
+        run: node scripts/ci-real-hosts.mjs

@@ -153,7 +153,6 @@ test("without the rights it says how to get them", { skip: process.platform === 
 test("a read-only file on Windows is reported as such", { skip: process.platform !== "win32" }, (t) => {
   const s = sandbox(t);
   fs.chmodSync(s.file, 0o444);
-  t.after(() => fs.chmodSync(s.file, 0o666));
   const r = s.run("add", "1.1.1.1", "a");
   assert.equal(r.code, 3);
   assert.match(r.err, /attrib -r/);

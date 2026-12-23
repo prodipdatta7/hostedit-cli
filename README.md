@@ -97,3 +97,4 @@ npm pack             # builds and makes the installable package
 | `src/platform.ts` | Where the file is, and administrator rights |
 | `src/validate.ts` | Names, addresses, comments |
 | `src/cli.ts` | Commands and output |
+| `scripts/ci-real-hosts.mjs` | A test on the real hosts file, for throwaway CI machines only |
