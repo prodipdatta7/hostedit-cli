@@ -9,7 +9,8 @@ import type { Doc } from "./document.ts";
 import { ChangedError, CliError, EXIT, PermissionError } from "./errors.ts";
 import * as platform from "./platform.ts";
 import * as store from "./store.ts";
-import { hostProblem, isLoopback, requireComment, requireHost, requireIp } from "./validate.ts";
+import { table, type Cell, type Column, type Paint } from "./table.ts";
+import { destination, hostProblem, isLoopback, requireComment, requireHost, requireIp } from "./validate.ts";
 
 const HELP = `hostedit: edit this computer's hosts file safely
 
@@ -31,13 +32,15 @@ Options
                        (HOSTEDIT_ELEVATE=1 makes this the default)
   -c, --comment <text> Note to put after the entry (add, set)
       --ip <ip>        Only the entry with this address (remove, disable, enable)
-  -a, --all            Include disabled entries (list, remove)
+  -a, --all            Delete disabled entries too (remove)
+      --active         Leave out disabled entries (list)
       --force          Allow changes to localhost and this computer's own name
       --json           Machine-readable output (list, check, backups)
   -f, --file <path>    Work on another file
   -h, --help           Show this help
   -v, --version        Show the version
 
+"list" and "backups" draw a table in a terminal and print plain lines when piped.
 Every change is backed up next to the hosts file first.
 Exit codes: 0 done, 1 failed or problems found, 2 wrong usage, 3 no permission, 4 file changed meanwhile
 `;
@@ -48,6 +51,7 @@ const OPTIONS = {
   comment: { type: "string", short: "c" },
   ip: { type: "string" },
   all: { type: "boolean", short: "a" },
+  active: { type: "boolean" },
   force: { type: "boolean" },
   json: { type: "boolean" },
   file: { type: "string", short: "f" },
@@ -60,7 +64,7 @@ const OPTIONS = {
 type Option = keyof typeof OPTIONS;
 const WRITE: Option[] = ["dry-run", "elevate", "file", "expect"];
 const COMMANDS: Record<string, Option[]> = {
-  list: ["all", "json", "file"],
+  list: ["active", "json", "file"],
   add: [...WRITE, "comment", "force"],
   set: [...WRITE, "comment", "force"],
   remove: [...WRITE, "ip", "all", "force"],
@@ -75,8 +79,8 @@ const ALIASES: Record<string, string> = { ls: "list", rm: "remove" };
 
 const PROTECTED = new Set(["localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback", "broadcasthost", hostname().toLowerCase()]);
 
-const color = (code: number, text: string): string =>
-  process.stdout.isTTY && !process.env["NO_COLOR"] ? `\x1b[${code}m${text}\x1b[0m` : text;
+const CODES = { bold: 1, dim: 2, red: 31, green: 32, yellow: 33, cyan: 36 };
+const paint: Paint = (style, text) => (process.stdout.isTTY && !process.env["NO_COLOR"] ? `\x1b[${CODES[style]}m${text}\x1b[0m` : text);
 const out = (text: string): void => void process.stdout.write(`${text}\n`);
 const usage = (message: string): CliError => new CliError(`${message}\nRun "hostedit --help" to see the commands.`, EXIT.usage);
 
@@ -131,7 +135,7 @@ function showDiff(before: Buffer, after: Buffer): void {
   }
   if (rows.length === 0) out("  (only line endings differ)");
   for (const row of rows.slice(0, 40)) {
-    out(color(row.sign === "+" ? 32 : 31, `  ${row.sign} ${document.printable(row.text)}`));
+    out(paint(row.sign === "+" ? "green" : "red", `  ${row.sign} ${document.printable(row.text)}`));
   }
   if (rows.length > 40) out(`  and ${rows.length - 40} more lines`);
 }
@@ -143,11 +147,11 @@ function change(path: string, plan: (before: Buffer) => Buffer, values: Values, 
     if (values.expect !== undefined && store.sha256(before) !== values.expect) throw new ChangedError(path);
     const after = plan(before);
     if (after.equals(before)) return out("Nothing to change, it's already that way.");
-    const show = (title: string): void => {
+    const report = (title: string): void => {
       out(title);
       showDiff(before, after);
     };
-    if (values["dry-run"]) return show(`Dry run, nothing was written to ${path}`);
+    if (values["dry-run"]) return report(`Dry run, nothing was written to ${path}`);
     platform.assertNotReadOnly(path);
 
     let backup: store.Backup | undefined;
@@ -158,13 +162,13 @@ function change(path: string, plan: (before: Buffer) => Buffer, values: Values, 
       if (!(e instanceof PermissionError)) throw e;
       const elevate = values.elevate || (process.env["HOSTEDIT_ELEVATE"] === "1" && values.expect === undefined);
       if (!elevate) throw new PermissionError(`${e.message}\n${platform.permissionHint()}`);
-      show(`Asking for administrator rights to change ${path}`);
+      report(`Asking for administrator rights to change ${path}`);
       platform.runElevated([fileURLToPath(import.meta.url), ...rerun, "--file", path, "--expect", store.sha256(before)]);
       if (!store.read(path).equals(after)) throw new CliError(`${path} doesn't hold the expected content. Run "hostedit check" and "hostedit backups".`);
       return out(`Done. Backup: ${store.backups(path)[0]?.name ?? "not found"}`);
     }
     if (values.expect !== undefined) return;
-    show(`Changed ${path}`);
+    report(`Changed ${path}`);
     out(`Backup: ${backup.name}`);
     if (/^# This file was automatically generated by WSL/m.test(after.toString("latin1"))) {
       out("Note: WSL rebuilds this file when it restarts, unless generateHosts=false is set in /etc/wsl.conf.");
@@ -182,21 +186,81 @@ function pickBackup(path: string, wanted: string | undefined): store.Backup {
   return found;
 }
 
+/** A table in a terminal wide enough for one, and plain lines everywhere else. */
+function show(columns: Column[], rows: Cell[][], plain: () => string[]): void {
+  const drawn = process.stdout.isTTY ? table(columns, rows, process.stdout.columns || 80, paint) : null;
+  for (const line of drawn ?? plain()) out(line);
+}
+
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function ago(when: Date): string {
+  const minutes = Math.round((Date.now() - when.getTime()) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${plural(minutes, "minute")} ago`;
+  if (minutes < 48 * 60) return `${plural(Math.round(minutes / 60), "hour")} ago`;
+  return `${plural(Math.round(minutes / 1440), "day")} ago`;
+}
+
 function list(path: string, filter: string | undefined, values: Values): void {
   const doc = document.parse(store.read(path));
-  const rows = doc.lines
-    .map((l, i) => ({ line: i + 1, ip: l.ip, hosts: [...l.hosts], enabled: l.kind === "entry", comment: document.commentOf(l), kind: l.kind }))
-    .filter((r) => r.kind === "entry" || (values.all && r.kind === "disabled"))
-    .filter((r) => !filter || [r.ip, ...r.hosts, r.comment].some((s) => s.toLowerCase().includes(filter.toLowerCase())))
-    .map(({ kind, ...r }) => r);
+  const issues = document.check(doc);
+  const troubled = new Set(issues.map((i) => i.line));
+  const wanted = filter?.toLowerCase();
+  const rows = doc.lines.flatMap((l, i) => {
+    if (l.kind !== "entry" && (l.kind !== "disabled" || values.active)) return [];
+    const status = l.kind === "disabled" ? "disabled" : troubled.has(i + 1) ? "problem" : "active";
+    const comment = document.commentOf(l).replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
+    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), comment };
+    return !wanted || [row.ip, row.status, row.pointsTo, comment, ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
+  });
   if (values.json) return out(JSON.stringify(rows, null, 2));
-  if (rows.length === 0) return out(filter ? `No entries match "${filter}".` : "There are no entries.");
-  const width = Math.max(...rows.map((r) => r.ip.length));
-  for (const r of rows) {
-    const hosts = r.hosts.map(document.printable).join(" ");
-    const note = r.comment ? `  # ${r.comment.replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd")}` : "";
-    out(r.enabled ? `${r.ip.padEnd(width)}  ${hosts}${color(2, note)}` : color(2, `${r.ip.padEnd(width)}  ${hosts}  (disabled)${note}`));
+
+  if (rows.length === 0) {
+    out(filter ? `No entries match "${filter}".` : 'There are no entries yet. Add one with: hostedit add 127.0.0.1 api.test');
+  } else {
+    // What's in effect comes first. The line column still says where each one is.
+    const sorted = [...rows.filter((r) => r.status !== "disabled"), ...rows.filter((r) => r.status === "disabled")];
+    const mark = { active: "●", disabled: "○", problem: "▲" };
+    const tone = { active: "green", disabled: "dim", problem: "yellow" } as const;
+    const cells = sorted.map((r): Cell[] => {
+      const status = r.status as keyof typeof mark;
+      const quiet = (style: Parameters<Paint>[0] | null) => (t: string) =>
+        status === "disabled" ? paint("dim", t) : style ? paint(style, t) : t;
+      return [
+        { text: `${mark[status]} ${status}`, paint: (t) => paint(tone[status], t) },
+        { text: r.hosts.join("\n"), paint: quiet("bold") },
+        { text: r.ip, paint: quiet("cyan") },
+        { text: r.pointsTo, paint: quiet(null) },
+        { text: r.comment, paint: quiet(null) },
+        { text: String(r.line), paint: quiet("dim") },
+      ];
+    });
+    const columns: Column[] = [
+      { title: "Status" },
+      { title: "Host", min: 16 },
+      { title: "Address" },
+      { title: "Points to", optional: true },
+      { title: "Note", min: 10 },
+      { title: "Line", optional: true },
+    ];
+    if (process.stdout.isTTY) out(paint("dim", path));
+    show(columns, cells, () => {
+      const width = Math.max(...rows.map((r) => r.ip.length));
+      return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.comment ? `  # ${r.comment}` : ""}`);
+    });
   }
+  if (!process.stdout.isTTY) return;
+  const count = (status: string): number => rows.filter((r) => r.status === status).length;
+  const newest = store.backups(path)[0];
+  const facts = [
+    `${count("active") + count("problem")} active`,
+    ...(values.active ? [] : [`${count("disabled")} disabled`]),
+    newest ? `last backup ${ago(newest.when)}` : "no backups yet",
+  ];
+  out(paint("dim", facts.join("  •  ")));
+  for (const i of issues.slice(0, 5)) out(paint("yellow", `▲ line ${i.line}: ${i.message}`));
+  if (issues.length > 5) out(paint("yellow", `▲ ${plural(issues.length - 5, "more problem")}: hostedit check`));
 }
 
 function main(argv: string[]): number {
@@ -241,7 +305,19 @@ function main(argv: string[]): number {
       const all = store.backups(path);
       if (values.json) out(JSON.stringify(all, null, 2));
       else if (all.length === 0) out("There are no backups yet. The first change makes one.");
-      else all.forEach((b, i) => out(`${String(i + 1).padStart(3)}  ${b.when.toLocaleString()}  ${b.name}`));
+      else {
+        show(
+          [{ title: "#" }, { title: "Saved" }, { title: "Age", optional: true }, { title: "Backup", min: 20 }],
+          all.map((b, i) => [
+            { text: String(i + 1), paint: (t) => paint("bold", t) },
+            { text: b.when.toLocaleString() },
+            { text: ago(b.when), paint: (t) => paint("dim", t) },
+            { text: b.name },
+          ]),
+          () => all.map((b, i) => `${String(i + 1).padStart(3)}  ${b.when.toLocaleString()}  ${b.name}`),
+        );
+        if (process.stdout.isTTY) out(paint("dim", "Put one back with: hostedit restore <#>"));
+      }
       return EXIT.ok;
     }
     case "restore": {

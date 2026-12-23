@@ -1,6 +1,6 @@
 {
   "name": "hostedit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Edit the operating system's hosts file safely from the command line",
   "private": true,
   "type": "module",
@@ -12,10 +12,10 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node --no-warnings scripts/build.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test \"test/*.test.ts\"",
     "prepack": "npm run build"

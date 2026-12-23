@@ -55,3 +55,13 @@ export const sameIp = (a: string, b: string): boolean => canonicalIp(a) === cano
 export function isLoopback(ip: string): boolean {
   return ip.startsWith("127.") || canonicalIp(ip) === "::1";
 }
+
+/** Where an address leads, in words. */
+export function destination(ip: string): "this computer" | "blocked" | "local network" | "internet" {
+  const address = canonicalIp(ip);
+  if (address === "0.0.0.0" || address === "::") return "blocked";
+  if (isLoopback(ip)) return "this computer";
+  if (/^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address)) return "local network";
+  if (/^(f[cd]|fe[89ab])[0-9a-f]*:/i.test(address)) return "local network";
+  return "internet";
+}

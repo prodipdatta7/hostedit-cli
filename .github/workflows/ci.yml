@@ -18,5 +18,13 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Check that dist matches the source
+        run: git diff --exit-code -- dist
       - name: Change this machine's real hosts file and put it back
         run: node scripts/ci-real-hosts.mjs
+      - name: Install it the way the README says
+        if: github.event_name == 'push'
+        run: |
+          npm install -g https://github.com/${{ github.repository }}/archive/${{ github.sha }}.tar.gz
+          hostedit --version
+          hostedit list

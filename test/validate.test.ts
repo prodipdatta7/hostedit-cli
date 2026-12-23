@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canonicalIp, hostProblem, requireComment, requireHost, requireIp, sameIp } from "../src/validate.ts";
+import { canonicalIp, destination, hostProblem, requireComment, requireHost, requireIp, sameIp } from "../src/validate.ts";
 
 test("accepts ordinary names", () => {
   for (const n of ["api.test", "localhost", "my_host", "3com.example", "xn--bcher-kva.example", "a-b.c"]) assert.equal(hostProblem(n), null, n);
@@ -27,4 +27,9 @@ test("addresses", () => {
 test("a comment can't bring in a second line", () => {
   assert.throws(() => requireComment("x\n6.6.6.6 bank.example"));
   assert.throws(() => requireComment("x\r6.6.6.6 bank.example"));
+});
+
+test("says where an address leads", () => {
+  const cases = { "127.0.0.1": "this computer", "::1": "this computer", "0.0.0.0": "blocked", "::": "blocked", "10.1.1.1": "local network", "172.31.0.1": "local network", "172.32.0.1": "internet", "fd00::1": "local network", "8.8.8.8": "internet", "2001:db8::1": "internet" };
+  for (const [ip, expected] of Object.entries(cases)) assert.equal(destination(ip), expected, ip);
 });

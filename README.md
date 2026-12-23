@@ -5,14 +5,12 @@ Works on Windows, macOS and Linux. It has no runtime dependencies.
 
 ## Install
 
-You need Node.js 20 or newer. If you have the package file, install it from its folder:
+You need Node.js 22.13 or newer. The same command also updates it later:
 
 ```
-npm install -g ./hostedit-0.1.0.tgz
+npm install -g https://github.com/prodipdatta7/hostedit-cli/archive/main.tar.gz
 hostedit --version
 ```
-
-To make that file from the source, run `npm install` and then `npm pack` in this folder.
 
 To remove it: `npm uninstall -g hostedit`. Your hosts file and its backups stay as they are.
 
@@ -33,13 +31,30 @@ hostedit set 10.0.0.5 api.test        # point it somewhere else
 hostedit disable api.test             # comment it out
 hostedit enable api.test              # and bring it back
 hostedit remove api.test web.test
-hostedit list shop                    # filter by name, address or comment
-hostedit list --all --json            # disabled entries too, for scripts
+hostedit list                         # a table of every entry
+hostedit list shop                    # only those with a matching name, address, status or note
+hostedit list --active --json         # without disabled ones, for scripts
 hostedit check                        # broken, repeated or clashing lines
 hostedit backups
 hostedit restore                      # undo the last change; again to redo it
 hostedit restore 3                    # number 3 in the backups list
 ```
+
+In a terminal, `list` draws a table:
+
+```
+┌────────────┬─────────────────┬───────────┬───────────────┬──────────────┬──────┐
+│ Status     │ Host            │ Address   │ Points to     │ Note         │ Line │
+├────────────┼─────────────────┼───────────┼───────────────┼──────────────┼──────┤
+│ ● active   │ api.test        │ 127.0.0.1 │ this computer │ shop project │ 24   │
+│ ▲ problem  │ api.test        │ 127.0.0.2 │ this computer │              │ 25   │
+│ ○ disabled │ db.staging.test │ 10.0.0.5  │ local network │              │ 26   │
+└────────────┴─────────────────┴───────────┴───────────────┴──────────────┴──────┘
+2 active  •  1 disabled  •  last backup 5 minutes ago
+▲ line 25: api.test points to 127.0.0.2, but line 24 says 127.0.0.1
+```
+
+It fits itself to the window, and prints plain lines when piped to another program. `NO_COLOR=1` turns colors off.
 
 `add` never moves a name that already points elsewhere. `set` does.
 `hostedit --help` lists every option and exit code.
@@ -86,8 +101,8 @@ Needs Node.js 22.18 or newer, which runs the TypeScript directly.
 npm install
 npm test             # uses throwaway files, never the real hosts file
 npm run typecheck
-npm link             # after npm run build, puts your copy on the PATH
-npm pack             # builds and makes the installable package
+npm run build        # updates dist, which is committed so npm can install from GitHub
+npm link             # puts your copy on the PATH
 ```
 
 | File | What it holds |
@@ -96,5 +111,6 @@ npm pack             # builds and makes the installable package
 | `src/store.ts` | Read, lock, back up, write, verify |
 | `src/platform.ts` | Where the file is, and administrator rights |
 | `src/validate.ts` | Names, addresses, comments |
+| `src/table.ts` | The table |
 | `src/cli.ts` | Commands and output |
 | `scripts/ci-real-hosts.mjs` | A test on the real hosts file, for throwaway CI machines only |

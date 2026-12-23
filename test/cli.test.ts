@@ -30,11 +30,21 @@ test("add, set, disable, enable and remove from end to end", (t) => {
   assert.equal(s.run("set", "10.0.0.2", "api.test").code, 0);
   assert.equal(s.run("disable", "web.test").code, 0);
   assert.equal(s.read(), "127.0.0.1 localhost\n10.0.0.2 api.test # dev\n# 10.0.0.1 web.test # dev\n");
-  assert.equal(JSON.parse(s.run("list", "--json", "--all").out).length, 3);
+  assert.equal(JSON.parse(s.run("list", "--json").out).length, 3);
   assert.equal(s.run("enable", "web.test").code, 0);
   assert.equal(s.run("rm", "web.test", "api.test").code, 0);
   assert.equal(s.read(), "127.0.0.1 localhost\n");
   assert.ok(!s.others().some((n) => n.endsWith(".lock")));
+});
+
+test("list says what state each entry is in, and stays plain when piped", (t) => {
+  const s = sandbox(t, "127.0.0.1 a # note\n1.1.1.1 b\n2.2.2.2 b\n# 10.0.0.1 c\n# just words\n");
+  const rows = JSON.parse(s.run("list", "--json").out);
+  assert.deepEqual(rows.map((r: { status: string }) => r.status), ["active", "active", "problem", "disabled"]);
+  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", comment: "note" });
+  assert.equal(JSON.parse(s.run("list", "--active", "--json").out).length, 3);
+  assert.equal(s.run("list", "note").out, "127.0.0.1  a  # note\n");
+  assert.doesNotMatch(s.run("list").out, /[│\x1b]/);
 });
 
 test("when one of several names is refused, none is written", (t) => {
