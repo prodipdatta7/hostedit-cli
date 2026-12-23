@@ -1,0 +1,259 @@
+/**
+ * The hosts file as a list of lines. Lines nobody asked to change keep their
+ * exact bytes: spacing, comments, line endings and byte-order mark included.
+ *
+ * Text is held as latin1, one character per byte, so a comment saved in any
+ * single-byte or UTF-8 encoding survives a read and a write untouched.
+ */
+import { isIP } from "node:net";
+import { CliError } from "./errors.ts";
+import { hostProblem, sameIp } from "./validate.ts";
+
+export type Line = {
+  readonly text: string;
+  readonly eol: string;
+  readonly kind: "entry" | "disabled" | "other" | "invalid";
+  readonly ip: string;
+  readonly hosts: readonly string[];
+};
+
+export type Doc = { readonly bom: string; readonly lines: readonly Line[] };
+
+const UTF8_BOM = "\xef\xbb\xbf";
+const encode = (s: string): string => Buffer.from(s, "utf8").toString("latin1");
+const decode = (s: string): string => Buffer.from(s, "latin1").toString("utf8");
+const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+const family = (ip: string): number => isIP(ip);
+
+function splitEntry(body: string): { ip: string; hosts: string[] } | null {
+  const [ip, ...hosts] = body.trim().split(/[ \t]+/);
+  return ip && isIP(ip) && hosts.length > 0 ? { ip, hosts } : null;
+}
+
+export function makeLine(text: string, eol: string): Line {
+  const hash = text.indexOf("#");
+  const body = hash === -1 ? text : text.slice(0, hash);
+  if (body.trim() !== "") {
+    const entry = splitEntry(body);
+    return entry ? { text, eol, kind: "entry", ...entry } : { text, eol, kind: "invalid", ip: "", hosts: [] };
+  }
+  if (hash !== -1) {
+    // A commented-out entry, as opposed to a comment in prose.
+    const entry = splitEntry(text.slice(hash + 1).split("#")[0]!);
+    if (entry && entry.hosts.every((h) => !hostProblem(h))) return { text, eol, kind: "disabled", ...entry };
+  }
+  return { text, eol, kind: "other", ip: "", hosts: [] };
+}
+
+export function parse(bytes: Buffer): Doc {
+  let raw = bytes.toString("latin1");
+  if (raw.includes("\0")) {
+    throw new CliError("This file isn't plain text in an 8-bit or UTF-8 encoding (it may be UTF-16), so hostedit won't touch it.");
+  }
+  const bom = raw.startsWith(UTF8_BOM) ? UTF8_BOM : "";
+  raw = raw.slice(bom.length);
+  const lines: Line[] = [];
+  for (const m of raw.matchAll(/([^\n]*?)(\r?\n|$)/g)) {
+    if (m[0] !== "") lines.push(makeLine(m[1]!, m[2]!));
+  }
+  return { bom, lines };
+}
+
+export function serialize(doc: Doc): Buffer {
+  return Buffer.from(doc.bom + doc.lines.map((l) => l.text + l.eol).join(""), "latin1");
+}
+
+export function commentOf(line: Line): string {
+  const start = line.kind === "disabled" ? line.text.indexOf("#") + 1 : 0;
+  const hash = line.text.indexOf("#", start);
+  return hash === -1 ? "" : decode(line.text.slice(hash + 1)).trim();
+}
+
+/** Safe to print: decoded, with control characters (terminal escapes) removed. */
+export function printable(text: string): string {
+  return decode(text).replace(/\t/g, "    ").replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
+}
+
+function defaultEol(doc: Doc, platform: NodeJS.Platform = process.platform): string {
+  const crlf = doc.lines.filter((l) => l.eol === "\r\n").length;
+  const lf = doc.lines.filter((l) => l.eol === "\n").length;
+  if (crlf === lf) return platform === "win32" ? "\r\n" : "\n";
+  return crlf > lf ? "\r\n" : "\n";
+}
+
+function newLine(ip: string, host: string, comment: string, eol: string): Line {
+  return makeLine(`${ip} ${host}${comment ? encode(` # ${comment}`) : ""}`, eol);
+}
+
+/** Splits a line around its address: [before, address, names, trailing comment]. */
+function pieces(line: Line): [string, string, string, string] {
+  const start = line.kind === "disabled" ? line.text.indexOf("#") + 1 : 0;
+  const m = /^([ \t]*)([^ \t]+)([^#]*)(.*)$/s.exec(line.text.slice(start))!;
+  return [line.text.slice(0, start) + m[1]!, m[2]!, m[3]!, m[4]!];
+}
+
+/** The line without that name, or null when no name is left on it. */
+function withoutHost(line: Line, host: string): Line | null {
+  if (line.hosts.every((h) => sameName(h, host))) return null;
+  const [before, ip, names, comment] = pieces(line);
+  const kept = names.replace(/[ \t]+([^ \t]+)/g, (all, name: string) => (sameName(name, host) ? "" : all));
+  return makeLine(before + ip + kept + comment, line.eol);
+}
+
+function withIp(line: Line, ip: string, comment: string): Line {
+  const [before, , names, oldComment] = pieces(line);
+  if (!comment) return makeLine(before + ip + names + oldComment, line.eol);
+  return makeLine(before + ip + names.trimEnd() + encode(` # ${comment}`), line.eol);
+}
+
+const has = (line: Line, host: string): boolean => line.hosts.some((h) => sameName(h, host));
+
+/** Splices after an unterminated last line would glue two lines together. */
+function terminated(doc: Doc, lines: Line[]): Doc {
+  const eol = defaultEol(doc);
+  return { ...doc, lines: lines.map((l, i) => (l.eol === "" && i < lines.length - 1 ? { ...l, eol } : l)) };
+}
+
+function append(doc: Doc, line: Line): Doc {
+  return terminated(doc, [...doc.lines, line]);
+}
+
+export function add(doc: Doc, ip: string, host: string, comment = ""): Doc {
+  const active = doc.lines.filter((l) => l.kind === "entry" && has(l, host) && family(l.ip) === family(ip));
+  if (active.some((l) => sameIp(l.ip, ip))) return doc;
+  if (active.length > 0) {
+    throw new CliError(`${host} already points to ${active[0]!.ip}. To change it, run: hostedit set ${ip} ${host}`);
+  }
+  return append(doc, newLine(ip, host, comment, defaultEol(doc)));
+}
+
+/** Makes `ip` the only active address of its family for `host`. */
+export function set(doc: Doc, ip: string, host: string, comment = ""): Doc {
+  const matches = (l: Line): boolean => l.kind === "entry" && has(l, host) && family(l.ip) === family(ip);
+  const active = doc.lines.filter(matches);
+  if (active.length === 0) return add(doc, ip, host, comment);
+  if (active.length === 1 && sameIp(active[0]!.ip, ip) && !comment) return doc;
+  const keep = active.find((l) => sameIp(l.ip, ip)) ?? active[0]!;
+  const lines = doc.lines.flatMap((l): Line[] => {
+    if (!matches(l)) return [l];
+    const rest = withoutHost(l, host);
+    if (l !== keep) return rest ? [rest] : [];
+    if (sameIp(l.ip, ip) && !comment) return [l];
+    return rest ? [rest, newLine(ip, host, comment, l.eol)] : [withIp(l, ip, comment)];
+  });
+  return terminated(doc, lines);
+}
+
+export type Selector = { host: string; ip?: string | undefined };
+
+const selects = (s: Selector, l: Line): boolean => has(l, s.host) && (s.ip === undefined || sameIp(l.ip, s.ip));
+const describe = (s: Selector): string => (s.ip === undefined ? s.host : `${s.host} at ${s.ip}`);
+
+export function remove(doc: Doc, s: Selector, includeDisabled = false): Doc {
+  const lines = doc.lines.flatMap((l): Line[] => {
+    if (!(l.kind === "entry" || (includeDisabled && l.kind === "disabled")) || !selects(s, l)) return [l];
+    const rest = withoutHost(l, s.host);
+    return rest ? [rest] : [];
+  });
+  if (lines.length === doc.lines.length && lines.every((l, i) => l === doc.lines[i])) {
+    if (doc.lines.some((l) => l.kind === "disabled" && selects(s, l))) {
+      throw new CliError(`${describe(s)} is only there as a disabled entry. To delete that too, add --all.`);
+    }
+    throw new CliError(`${describe(s)} isn't in the hosts file.`);
+  }
+  return terminated(doc, lines);
+}
+
+/** Moves one name to a line of its own, leaving its neighbours as they are. */
+function extract(line: Line, host: string, convert: (text: string) => string): Line[] {
+  const rest = withoutHost(line, host);
+  if (!rest) return [makeLine(convert(line.text), line.eol)];
+  const [before, ip, , comment] = pieces(line);
+  return [rest, makeLine(convert(`${before}${ip} ${host}${comment ? ` ${comment}` : ""}`), line.eol)];
+}
+
+export function disable(doc: Doc, s: Selector): Doc {
+  if (!doc.lines.some((l) => l.kind === "entry" && selects(s, l))) {
+    if (doc.lines.some((l) => l.kind === "disabled" && selects(s, l))) return doc;
+    throw new CliError(`${describe(s)} isn't in the hosts file.`);
+  }
+  const lines = doc.lines.flatMap((l) => (l.kind === "entry" && selects(s, l) ? extract(l, s.host, (t) => `# ${t}`) : [l]));
+  return terminated(doc, lines);
+}
+
+export function enable(doc: Doc, s: Selector): Doc {
+  const active = doc.lines.filter((l) => l.kind === "entry" && has(l, s.host));
+  const disabled = doc.lines.filter((l) => l.kind === "disabled" && selects(s, l));
+  if (disabled.length === 0) {
+    if (active.some((l) => selects(s, l))) return doc;
+    throw new CliError(`There is no disabled entry for ${describe(s)}.`);
+  }
+  const chosen = new Set<Line>();
+  for (const fam of [4, 6]) {
+    const options = disabled.filter((l) => family(l.ip) === fam);
+    const first = options[0];
+    if (!first) continue;
+    const other = options.find((l) => !sameIp(l.ip, first.ip));
+    if (other) {
+      throw new CliError(`${s.host} has disabled entries for ${first.ip} and ${other.ip}. Pick one with --ip.`);
+    }
+    const current = active.filter((l) => family(l.ip) === fam);
+    if (current.some((l) => sameIp(l.ip, first.ip))) continue;
+    if (current[0]) {
+      throw new CliError(
+        `${s.host} already points to ${current[0].ip}. Disable that first: hostedit disable ${s.host} --ip ${current[0].ip}`,
+      );
+    }
+    chosen.add(first);
+  }
+  if (chosen.size === 0) return doc;
+  const lines = doc.lines.flatMap((l) => (chosen.has(l) ? extract(l, s.host, (t) => t.replace(/^[ \t]*# ?/, "")) : [l]));
+  return terminated(doc, lines);
+}
+
+export type Issue = { line: number; message: string };
+
+export function check(doc: Doc): Issue[] {
+  const issues: Issue[] = [];
+  const seen = new Map<string, { ip: string; line: number }>();
+  doc.lines.forEach((l, i) => {
+    const line = i + 1;
+    if (l.kind === "invalid") issues.push({ line, message: `not an entry or a comment: ${printable(l.text)}` });
+    if (l.kind !== "entry") return;
+    for (const host of l.hosts) {
+      const problem = hostProblem(host);
+      if (problem) issues.push({ line, message: `"${printable(host)}" ${problem}` });
+      const key = `${family(l.ip)} ${host.toLowerCase()}`;
+      const before = seen.get(key);
+      if (!before) seen.set(key, { ip: l.ip, line });
+      else if (sameIp(before.ip, l.ip)) issues.push({ line, message: `${host} is a repeat of line ${before.line}` });
+      else issues.push({ line, message: `${host} points to ${l.ip}, but line ${before.line} says ${before.ip}` });
+    }
+  });
+  return issues;
+}
+
+export type DiffRow = { sign: "+" | "-"; line: number; text: string };
+
+/** Lines are only ever dropped, replaced or inserted in place, so one pass is enough. */
+export function diff(before: Doc, after: Doc): DiffRow[] {
+  const a = before.lines.map((l) => l.text);
+  const b = after.lines.map((l) => l.text);
+  const inB = new Set(b);
+  const rows: DiffRow[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      i++;
+      j++;
+    } else if (i < a.length && (j >= b.length || !inB.has(a[i]!) || a.indexOf(b[j]!, i) !== -1)) {
+      rows.push({ sign: "-", line: i + 1, text: a[i]! });
+      i++;
+    } else {
+      rows.push({ sign: "+", line: j + 1, text: b[j]! });
+      j++;
+    }
+  }
+  return rows;
+}

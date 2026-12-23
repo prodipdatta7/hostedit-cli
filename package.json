@@ -1,0 +1,27 @@
+{
+  "name": "hostedit",
+  "version": "0.1.0",
+  "description": "Edit the operating system's hosts file safely from the command line",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "hostedit": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\"",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}
