@@ -66,6 +66,14 @@ assert.equal(doctor("www.two.hostedit.test").entry, "problem");
 const known = JSON.parse(run("doctor", "two.hostedit.test", "--json").text);
 assert.match(known.checks.find((c) => c.name === "resolves").message, /10\.11\.12\.14/);
 
+// A note on a disabled entry, through the elevation step.
+runElevated(program, [...script, "note", "one.hostedit.test", `--comment=${note}`, "--file", path, "--expect", sha256(readFileSync(path))]);
+const noted = JSON.parse(hostedit("list", "one.hostedit.test", "--json"))[0];
+assert.deepEqual([noted.status, noted.comment], ["disabled", note]);
+
+hostedit("note", "one.hostedit.test", "-", "typed", "--elevate");
+assert.equal(JSON.parse(hostedit("list", "one.hostedit.test", "--json"))[0].comment, "- typed");
+
 const backups = JSON.parse(hostedit("backups", "--json"));
 hostedit("restore", backups.at(-1).name, "--elevate");
 assert.deepEqual(readFileSync(path), original);

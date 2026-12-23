@@ -1,11 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
+- `hostedit note <host> <text>` puts a note on an entry you already have, also a disabled one. `--clear` takes it off.
+- `add` no longer ignores the note when the entry is already there, and `--note` works as well as `-c`.
 - `hostedit doctor <host>` finds out why a name doesn't go where you expect. It changes nothing.
 - `--json` works for changes, `path` and errors too. The format is described in `docs/json.md`.
 - A mistyped command or option gets a suggestion, such as: Did you mean "add"?
 - `hostedit completion <shell>` sets up Tab completion for bash, zsh, fish and PowerShell.
+
+The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
+macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.
 
 ## 0.3.0-preview.1
 

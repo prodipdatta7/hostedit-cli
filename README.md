@@ -18,7 +18,7 @@ On an ARM computer or a Mac with Apple silicon, write `arm64` instead of `x64`.
 Windows, in PowerShell:
 
 ```
-curl.exe -L -o hostedit.zip https://github.com/prodipdatta7/hostedit-cli/releases/download/v0.3.0-preview.1/hostedit-windows-x64.zip
+curl.exe -L -o hostedit.zip https://github.com/prodipdatta7/hostedit-cli/releases/latest/download/hostedit-windows-x64.zip
 Expand-Archive hostedit.zip hostedit
 cd hostedit
 .\hostedit.exe --version
@@ -27,7 +27,7 @@ cd hostedit
 macOS or Linux (for Linux, write `linux` instead of `macos`):
 
 ```
-curl -L https://github.com/prodipdatta7/hostedit-cli/releases/download/v0.3.0-preview.1/hostedit-macos-x64.tar.gz | tar -xz
+curl -L https://github.com/prodipdatta7/hostedit-cli/releases/latest/download/hostedit-macos-x64.tar.gz | tar -xz
 ./hostedit --version
 ```
 
@@ -109,6 +109,8 @@ hostedit add 127.0.0.1 api.test web.test -c "shop project"
 hostedit set 10.0.0.5 api.test        # point it somewhere else
 hostedit disable api.test             # comment it out
 hostedit enable api.test              # and bring it back
+hostedit note api.test "shop project" # put a note on an entry you already have
+hostedit note api.test --clear        # and take it off
 hostedit remove api.test web.test
 hostedit list                         # a table of every entry
 hostedit list shop                    # only those with a matching name, address, status or note
@@ -136,6 +138,7 @@ In a terminal, `list` draws a table:
 
 It fits itself to the window, and prints plain lines when piped to another program. `NO_COLOR=1` turns colors off.
 
+A note belongs to its line, so names that share a line share the note.
 `add` never moves a name that already points elsewhere. `set` does.
 `hostedit --help` lists every option and exit code.
 For scripts, add `--json`: [docs/json.md](docs/json.md) describes what you get.

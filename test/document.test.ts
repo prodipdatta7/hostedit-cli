@@ -83,6 +83,32 @@ test("comments are stored as UTF-8 and replaced on set", () => {
   assert.equal(d.commentOf(doc.lines[0]!), "Größe বাংলা");
 });
 
+test("add puts a note on an entry that's already there", () => {
+  assert.equal(text(d.add(parse("1.1.1.1\ta\n2.2.2.2 b # b\n"), "1.1.1.1", "a", "why")), "1.1.1.1\ta # why\n2.2.2.2 b # b\n");
+  assert.equal(text(d.add(parse("1.1.1.1 a # old\n"), "1.1.1.1", "a", "")), "1.1.1.1 a # old\n");
+});
+
+test("note changes the note and nothing else", () => {
+  const s = "1.1.1.1\t a   # old\r\n# 2.2.2.2 b\r\n3.3.3.3 c d";
+  const change = (host: string, note: string) => text(d.note(parse(s), { host }, note));
+  assert.equal(change("A", "Größe # 2"), s.replace("   # old", " # Größe # 2"));
+  assert.equal(change("a", ""), s.replace("   # old", ""));
+  assert.equal(change("a", "old"), s);
+  assert.equal(change("b", "off"), s.replace("b\r", "b # off\r"));
+  assert.equal(change("c", "both"), `${s} # both`);
+  // What was written reads back, and clearing it restores the line.
+  const off = d.note(parse("# 2.2.2.2 b\n"), { host: "b" }, "off");
+  assert.deepEqual([off.lines[0]!.kind, d.commentOf(off.lines[0]!)], ["disabled", "off"]);
+  assert.equal(text(d.note(off, { host: "b" }, "")), "# 2.2.2.2 b\n");
+});
+
+test("note asks which one when a name has several addresses", () => {
+  const s = "1.1.1.1 a\n# 2.2.2.2 a\n1.1.1.1 a\n";
+  assert.throws(() => d.note(parse(s), { host: "a" }, "n"), /1\.1\.1\.1 and 2\.2\.2\.2\. Pick one with --ip/);
+  assert.equal(text(d.note(parse(s), { host: "a", ip: "2.2.2.2" }, "n")), "1.1.1.1 a\n# 2.2.2.2 a # n\n1.1.1.1 a\n");
+  assert.throws(() => d.note(parse(s), { host: "zz" }, "n"), /isn't in the hosts file/);
+});
+
 test("remove takes the name and only the name", () => {
   const s = "1.1.1.1 a aa a.b # a\n# a stays here\n2.2.2.2 a\n";
   assert.equal(text(d.remove(parse(s), { host: "A" })), "1.1.1.1 aa a.b # a\n# a stays here\n");

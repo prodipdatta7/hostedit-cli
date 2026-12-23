@@ -25,6 +25,7 @@ Usage
   hostedit remove <host>...          Delete names
   hostedit disable <host>...         Comment names out
   hostedit enable <host>...          Bring disabled names back
+  hostedit note <host> <text>        Put a note on an entry; --clear takes it off
   hostedit check                     Look for broken, repeated or clashing lines
   hostedit doctor <host>             Find out why a name doesn't go where you expect
   hostedit backups                   List the automatic backups
@@ -37,8 +38,9 @@ Options
   -n, --dry-run        Show the change without making it
   -e, --elevate        Ask for administrator rights if they are needed
                        (HOSTEDIT_ELEVATE=1 makes this the default)
-  -c, --comment <text> Note to put after the entry (add, set)
-      --ip <ip>        Only the entry with this address (remove, disable, enable)
+  -c, --note <text>    Note to put after the entry (add, set); --comment works too
+      --clear          Take the note off (note)
+      --ip <ip>        Only the entry with this address (remove, disable, enable, note)
   -a, --all            Delete disabled entries too (remove)
       --active         Leave out disabled entries (list)
       --force          Allow changes to localhost and this computer's own name
@@ -56,6 +58,8 @@ const OPTIONS = {
   "dry-run": { type: "boolean", short: "n" },
   elevate: { type: "boolean", short: "e" },
   comment: { type: "string", short: "c" },
+  note: { type: "string" },
+  clear: { type: "boolean" },
   ip: { type: "string" },
   all: { type: "boolean", short: "a" },
   active: { type: "boolean" },
@@ -72,11 +76,12 @@ type Option = keyof typeof OPTIONS;
 const WRITE: Option[] = ["dry-run", "elevate", "json", "file", "expect"];
 const COMMANDS: Record<string, Option[]> = {
   list: ["active", "json", "file"],
-  add: [...WRITE, "comment", "force"],
-  set: [...WRITE, "comment", "force"],
+  add: [...WRITE, "comment", "note", "force"],
+  set: [...WRITE, "comment", "note", "force"],
   remove: [...WRITE, "ip", "all", "force"],
   disable: [...WRITE, "ip", "force"],
   enable: [...WRITE, "ip"],
+  note: [...WRITE, "comment", "note", "clear", "ip"],
   check: ["json", "file"],
   doctor: ["json", "file"],
   backups: ["json", "file"],
@@ -134,6 +139,19 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
     if (!isLoopback(ip)) guard(hosts, values, "point elsewhere with");
     const edit = command === "add" ? document.add : document.set;
     return (doc) => hosts.reduce((d, h) => edit(d, ip, h, comment), doc);
+  }
+  if (command === "note") {
+    const [name, ...words] = args;
+    const given = words.length > 0 ? words.join(" ") : values.comment;
+    if (!name || (given === undefined) === !values.clear) throw usage('Usage: hostedit note <host> <text>, or: hostedit note <host> --clear');
+    if (words.length > 0 && values.comment !== undefined) throw usage("Give the note once, either after the name or as an option.");
+    const text = requireComment(given ?? "");
+    if (!text && !values.clear) throw usage(`That note is empty. To take a note off, run: hostedit note ${name} --clear`);
+    const selector = { host: requireHost(name), ip: values.ip === undefined ? undefined : requireIp(values.ip) };
+    // The rerun with administrator rights gets the note as an option, so one that starts with a dash is safe.
+    values.comment = values.clear ? undefined : text;
+    args.length = 1;
+    return (doc) => document.note(doc, selector, text);
   }
   if (args.length === 0) throw usage(`Usage: hostedit ${command} <host>...`);
   const hosts = args.map(requireHost);
@@ -348,6 +366,10 @@ async function main(argv: string[]): Promise<number> {
   const stray = (Object.keys(values) as Option[]).find((o) => !allowed.includes(o));
   if (stray) throw usage(`"hostedit ${command}" has no --${stray} option.`);
   const most = { list: 1, restore: 1, doctor: 1, completion: 1, check: 0, backups: 0, path: 0 }[command] ?? Infinity;
+  if (values.note !== undefined) {
+    if (values.comment !== undefined) throw usage("--note and --comment are the same option. Use one of them.");
+    values.comment = values.note;
+  }
   if (args.length > most) throw usage(`"hostedit ${command}" doesn't take "${args[most]}".`);
 
   const path = values.file === undefined ? platform.defaultHostsPath() : resolve(values.file);
@@ -413,6 +435,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.comment === undefined ? [] : [`--comment=${values.comment}`]),
         ...(values.ip === undefined ? [] : [`--ip=${values.ip}`]),
         ...(values.all ? ["--all"] : []),
+        ...(values.clear ? ["--clear"] : []),
         ...(values.force ? ["--force"] : []),
       ];
       change(path, (before) => document.serialize(plan(document.parse(before))), values, [command, ...args, ...flags]);

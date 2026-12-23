@@ -106,6 +106,13 @@ function withIp(line      , ip        , comment        )       {
   return makeLine(before + ip + names.trimEnd() + encode(` # ${comment}`), line.eol);
 }
 
+/** The line with another note, or with none. A note belongs to the whole line. */
+function withNote(line      , note        )       {
+  if (commentOf(line) === note) return line;
+  const [before, ip, names] = pieces(line);
+  return makeLine(before + ip + names.trimEnd() + (note ? encode(` # ${note}`) : ""), line.eol);
+}
+
 const has = (line      , host        )          => line.hosts.some((h) => sameName(h, host));
 
 /** Splices after an unterminated last line would glue two lines together. */
@@ -120,7 +127,10 @@ function append(doc     , line      )      {
 
 export function add(doc     , ip        , host        , comment = "")      {
   const active = doc.lines.filter((l) => l.kind === "entry" && has(l, host) && family(l.ip) === family(ip));
-  if (active.some((l) => sameIp(l.ip, ip))) return doc;
+  if (active.some((l) => sameIp(l.ip, ip))) {
+    // It's there already, so all that's left to do is the note.
+    return comment ? { ...doc, lines: doc.lines.map((l) => (active.includes(l) && sameIp(l.ip, ip) ? withNote(l, comment) : l)) } : doc;
+  }
   if (active.length > 0) {
     throw new CliError(`${host} already points to ${active[0] .ip}. To change it, run: hostedit set ${ip} ${host}`);
   }
@@ -148,6 +158,15 @@ export function set(doc     , ip        , host        , comment = "")      {
 
 const selects = (s          , l      )          => has(l, s.host) && (s.ip === undefined || sameIp(l.ip, s.ip));
 const describe = (s          )         => (s.ip === undefined ? s.host : `${s.host} at ${s.ip}`);
+
+/** Changes the note and nothing else. A disabled entry stays disabled. */
+export function note(doc     , s          , text        )      {
+  const found = doc.lines.filter((l) => (l.kind === "entry" || l.kind === "disabled") && selects(s, l));
+  if (found.length === 0) throw new CliError(`${describe(s)} isn't in the hosts file.`);
+  const other = found.find((l) => !sameIp(l.ip, found[0] .ip));
+  if (other) throw new CliError(`${s.host} has entries for ${found[0] .ip} and ${other.ip}. Pick one with --ip.`);
+  return { ...doc, lines: doc.lines.map((l) => (found.includes(l) ? withNote(l, text) : l)) };
+}
 
 export function remove(doc     , s          , includeDisabled = false)      {
   const lines = doc.lines.flatMap((l)         => {

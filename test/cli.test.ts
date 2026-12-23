@@ -55,6 +55,22 @@ test("add, set, disable, enable and remove from end to end", (t) => {
   assert.ok(!s.others().some((n) => n.endsWith(".lock")));
 });
 
+test("notes can be added, changed and taken off", (t) => {
+  const s = sandbox(t, "127.0.0.1 a.test\n# 10.0.0.1 off.test\n");
+  assert.equal(s.run("note", "a.test", "shop project").code, 0);
+  assert.equal(s.run("note", "off.test", "two", "words").code, 0);
+  assert.equal(s.read(), "127.0.0.1 a.test # shop project\n# 10.0.0.1 off.test # two words\n");
+  assert.equal(s.run("add", "127.0.0.1", "a.test", "--note", "new").code, 0);
+  assert.equal(s.run("note", "off.test", "--note=--dashes").code, 0);
+  assert.equal(s.read(), "127.0.0.1 a.test # new\n# 10.0.0.1 off.test # --dashes\n");
+  assert.equal(s.run("note", "a.test", "--clear").code, 0);
+  assert.equal(s.run("restore").code, 0);
+  assert.match(s.read(), /a\.test # new/);
+  for (const args of [["note"], ["note", "a.test"], ["note", "a.test", " "], ["note", "a.test", "x", "--clear"], ["note", "a.test", "x", "-c", "y"], ["note", "a.test", "x\ny"], ["add", "1.1.1.1", "b", "-c", "x", "--note", "y"]]) {
+    assert.equal(s.run(...args).code, 2, args.join(" "));
+  }
+});
+
 test("list says what state each entry is in, and stays plain when piped", (t) => {
   const s = sandbox(t, "127.0.0.1 a # note\n1.1.1.1 b\n2.2.2.2 b\n# 10.0.0.1 c\n# just words\n");
   const rows = JSON.parse(s.run("list", "--json").out);

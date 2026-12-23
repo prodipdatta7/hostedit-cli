@@ -13,7 +13,7 @@ Fields may be added later, so ignore ones you don't know. None is renamed or rem
 | 3 | No permission |
 | 4 | Another program changed the file meanwhile |
 
-## Changes: `add`, `set`, `remove`, `disable`, `enable`, `restore`
+## Changes: `add`, `set`, `remove`, `disable`, `enable`, `note`, `restore`
 
 ```json
 {

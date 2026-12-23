@@ -13,7 +13,7 @@ const HOSTS = "127.0.0.1 localhost shop.test\n10.0.0.1 api.test\n::1 api.test\n#
 
 const ask = (words: string[], current = "", content = HOSTS) =>
   complete(words, current, {
-    commands: { list: ["json"], add: ["file", "expect"], set: [], remove: ["all"], disable: [], enable: [], doctor: [], restore: [], completion: [] },
+    commands: { list: ["json"], add: ["file", "expect"], set: [], remove: ["all"], disable: [], enable: [], note: [], doctor: [], restore: [], completion: [] },
     aliases: { rm: "remove" },
     valued: { "-f": "file", "--file": "file", "--ip": "ip", "-c": "comment" },
     read: (file) => parse(Buffer.from(file ? `1.1.1.1 from-${file}.test\n` : content)),
@@ -26,6 +26,8 @@ test("commands, then what each one takes", () => {
   assert.deepEqual(ask(["rm", "--all"], "O"), ["old.test"]);
   assert.deepEqual(ask(["remove", "shop.test"]), ["localhost", "api.test"]);
   assert.deepEqual(ask(["enable"]), ["old.test"]);
+  assert.deepEqual(ask(["note"]), ["localhost", "shop.test", "api.test", "old.test"]);
+  assert.deepEqual(ask(["note", "api.test"]), []);
   assert.deepEqual(ask(["add"]), ["127.0.0.1", "10.0.0.1", "::1"]);
   assert.deepEqual(ask(["add", "1.1.1.1"]), []);
   assert.deepEqual(ask(["set", "1.1.1.1"], "a"), ["api.test"]);

@@ -136,6 +136,7 @@ export function complete(words                   , current        , setup       
     case "enable":
       return offer(hosts("disabled"));
     case "doctor":
+    case "note":
       return rest.length === 0 ? offer(hosts("entry", "disabled")) : [];
     case "restore":
       return rest.length === 0 ? offer(setup.backups(file)) : [];
