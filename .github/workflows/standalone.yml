@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           mkdir unpacked
-          if [ "$RUNNER_OS" = Windows ]; then unzip -q build/hostedit-*.zip -d unpacked; else tar -xzf build/hostedit-*.tar.gz -C unpacked; fi
+          if [ "$RUNNER_OS" = Windows ]; then pwsh -NoProfile -Command 'Expand-Archive build/hostedit-*.zip unpacked'; else tar -xzf build/hostedit-*.tar.gz -C unpacked; fi
           ls -l unpacked
           test "$(unpacked/hostedit --version | tr -d '\r')" = "$(node -p "require('./package.json').version")"
       - name: Hand it to the release
