@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `hostedit doctor <host>` finds out why a name doesn't go where you expect. It changes nothing.
+- `--json` works for changes, `path` and errors too. The format is described in `docs/json.md`.
+- A mistyped command or option gets a suggestion, such as: Did you mean "add"?
+- `hostedit completion <shell>` sets up Tab completion for bash, zsh, fish and PowerShell.
+
 ## 0.3.0-preview.1
 
 A preview of hostedit as a single program that doesn't need Node.js. It works the same as 0.2.1.

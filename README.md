@@ -97,6 +97,7 @@ its backups, the `hosts.hostedit-...bak` files in the folder that `hostedit path
 - **"running scripts is disabled on this system"** in PowerShell: type `hostedit.cmd` instead of `hostedit`.
 - **"libatomic.so.1: cannot open shared object file"** on Linux: the program needs one small system library.
   On Ubuntu or Debian, run `sudo apt install libatomic1`.
+- **A name doesn't go where you expect**: `hostedit doctor api.test` looks for the reason.
 - **"isn't allowed to change"**: add `-e`, or open the terminal as administrator.
 - **The real file looks wrong**: `hostedit restore -e` undoes the last change.
 - **Anything else**: please [open an issue](https://github.com/prodipdatta7/hostedit-cli/issues) with the command and what it printed.
@@ -113,6 +114,7 @@ hostedit list                         # a table of every entry
 hostedit list shop                    # only those with a matching name, address, status or note
 hostedit list --active --json         # without disabled ones, for scripts
 hostedit check                        # broken, repeated or clashing lines
+hostedit doctor api.test              # why a name doesn't go where you expect
 hostedit backups
 hostedit restore                      # undo the last change; again to redo it
 hostedit restore 3                    # number 3 in the backups list
@@ -136,6 +138,21 @@ It fits itself to the window, and prints plain lines when piped to another progr
 
 `add` never moves a name that already points elsewhere. `set` does.
 `hostedit --help` lists every option and exit code.
+For scripts, add `--json`: [docs/json.md](docs/json.md) describes what you get.
+
+## Complete commands with Tab
+
+Set it up once, then press Tab to complete commands, options and the names in your hosts file.
+This needs `hostedit` on your PATH, which the npm install does for you.
+
+| Shell | What to do |
+| --- | --- |
+| PowerShell | Run `notepad $PROFILE` and add `hostedit completion powershell \| Out-String \| Invoke-Expression` |
+| bash | Add `eval "$(hostedit completion bash)"` to `~/.bashrc` |
+| zsh | Add `eval "$(hostedit completion zsh)"` to `~/.zshrc`, after `compinit` |
+| fish | Run `hostedit completion fish > ~/.config/fish/completions/hostedit.fish` |
+
+Then open a new terminal.
 
 ## Administrator rights
 
@@ -191,6 +208,9 @@ npm run build:standalone   # one program in build/ that needs no Node; building 
 | `src/platform.ts` | Where the file is, and administrator rights |
 | `src/validate.ts` | Names, addresses, comments |
 | `src/table.ts` | The table |
+| `src/doctor.ts` | The checks behind `doctor` |
+| `src/completion.ts` | Tab completion for each shell |
+| `src/suggest.ts` | "Did you mean" |
 | `src/cli.ts` | Commands and output |
 | `scripts/standalone.mjs` | Builds and packs the standalone program |
 | `scripts/ci-real-hosts.mjs` | A test on the real hosts file, for throwaway CI machines only |

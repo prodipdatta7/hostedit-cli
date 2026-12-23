@@ -161,6 +161,75 @@ test("wrong usage is exit code 2 and explains itself", (t) => {
   assert.match(s.run("add", "a.test", "1.1.1.1").err, /address goes first/);
 });
 
+test("a mistyped command or option gets a suggestion, and nothing runs", (t) => {
+  const s = sandbox(t);
+  assert.match(s.run("ad", "1.1.1.1", "a").err, /no command "ad"\. Did you mean "add"\?/);
+  assert.match(s.run("list", "--jsno").err, /'--jsno'\. Did you mean "--json"\?/);
+  assert.doesNotMatch(s.run("frobnicate").err, /Did you mean/);
+  assert.equal(s.read(), "127.0.0.1 localhost\n");
+});
+
+test("--json reports changes, dry runs and errors", (t) => {
+  const s = sandbox(t);
+  const json = (...args: string[]) => {
+    const r = s.run(...args, "--json");
+    return { code: r.code, ...JSON.parse(r.out) };
+  };
+  const diff = [{ sign: "+", line: 2, text: "10.0.0.1 a.test # é" }];
+  const dry = json("add", "10.0.0.1", "a.test", "-c", "é", "-n");
+  assert.deepEqual(dry, { code: 0, ok: true, changed: false, dryRun: true, path: s.file, restored: null, backup: null, diff, note: null });
+  const added = json("add", "10.0.0.1", "a.test", "-c", "é");
+  assert.deepEqual({ ...added, backup: null }, { ...dry, changed: true, dryRun: false });
+  assert.ok(s.others().includes(added.backup));
+  const again = json("add", "10.0.0.1", "a.test");
+  assert.deepEqual([again.ok, again.changed, again.diff], [true, false, []]);
+  const restored = json("restore");
+  assert.deepEqual([restored.changed, restored.restored], [true, added.backup]);
+  assert.deepEqual(json("path"), { code: 0, ok: true, path: s.file });
+
+  // Errors: the exit code is in the output as well, and people still get the message.
+  for (const [args, code] of [[["remove", "nope.test"], 1], [["ad"], 2], [["add", "x", "--nope"], 2], [["add", "1.1.1.1", "b", "--expect", "0"], 4]] as const) {
+    const r = s.run(...args, "--json");
+    const { message, ...rest } = JSON.parse(r.out);
+    assert.deepEqual({ status: r.code, ...rest }, { status: code, ok: false, code });
+    assert.equal(r.err, `hostedit: ${message}\n`);
+  }
+});
+
+test("--json has every changed line, and none for a damaged file", (t) => {
+  const s = sandbox(t);
+  const names = Array.from({ length: 60 }, (_, i) => `h${i}.test`);
+  assert.equal(JSON.parse(s.run("add", "10.0.0.1", ...names, "--json").out).diff.length, 60);
+  fs.writeFileSync(s.file, Buffer.alloc(200));
+  assert.equal(JSON.parse(s.run("restore", "--json").out).diff, null);
+});
+
+test("doctor explains, exits 1 on a problem and changes nothing", (t) => {
+  const content = "127.0.0.1 a.test\n# 127.0.0.1 off.test\n";
+  const s = sandbox(t, content);
+  const good = s.run("doctor", "A.test");
+  assert.deepEqual([good.code, good.err], [0, ""]);
+  assert.match(good.out, /^ok: a\.test points to 127\.0\.0\.1/);
+  const off = s.run("doctor", "off.test");
+  assert.equal(off.code, 1);
+  assert.match(off.out, /hostedit enable off\.test/);
+  assert.equal(JSON.parse(s.run("doctor", "off.test", "--json").out).healthy, false);
+  assert.equal(s.run("doctor").code, 2);
+  assert.equal(s.run("doctor", "http://a.test").code, 2);
+  assert.equal(s.read(), content);
+  assert.deepEqual(s.others(), []);
+});
+
+test("completion prints a script, and suggestions never fail", (t) => {
+  const s = sandbox(t, "127.0.0.1 a.test\n");
+  assert.match(spawnSync(PROGRAM, [...SCRIPT, "completion", "bash"], { encoding: "utf8" }).stdout, /complete -o default/);
+  assert.equal(spawnSync(PROGRAM, [...SCRIPT, "completion", "cmd"], { encoding: "utf8" }).status, 2);
+  const ask = (...words: string[]) => spawnSync(PROGRAM, [...SCRIPT, "__complete", ...words], { encoding: "utf8" });
+  assert.equal(ask("remove", "-f", s.file, ".").stdout, "a.test\n");
+  const missing = ask("remove", "-f", join(s.dir, "missing"), ".");
+  assert.deepEqual([missing.status, missing.stdout, missing.stderr], [0, "", ""]);
+});
+
 test("check exits 1 when it finds a problem", (t) => {
   assert.equal(sandbox(t).run("check").code, 0);
   assert.equal(sandbox(t, "1.1.1.1 a\n2.2.2.2 a\n").run("check").code, 1);

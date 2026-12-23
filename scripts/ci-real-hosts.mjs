@@ -20,10 +20,21 @@ const built = process.argv[2];
 const program = built ? absolute(built) : process.execPath;
 const script = built ? [] : [fileURLToPath(new URL("../dist/cli.js", import.meta.url))];
 function hostedit(...args) {
+  const { status, text } = run(...args);
+  assert.equal(status, 0);
+  return text;
+}
+function run(...args) {
   const r = spawnSync(program, [...script, ...args], { encoding: "utf8" });
   console.log(`> hostedit ${args.join(" ")}\n${r.stdout}${r.stderr}`);
-  assert.equal(r.status, 0);
-  return r.stdout.trim();
+  return { status: r.status, text: r.stdout.trim() };
+}
+/** The status of each of doctor's checks, such as { entry: "ok", resolves: "ok" }. */
+function doctor(name) {
+  const { status, text } = run("doctor", name, "--json");
+  const { healthy, checks } = JSON.parse(text);
+  assert.equal(status, healthy ? 0 : 1);
+  return Object.fromEntries(checks.map((c) => [c.name, c.status]).reverse());
 }
 const resolve = async (name) => (await lookup(name, { family: 4 })).address;
 
@@ -45,6 +56,15 @@ runElevated(program, [...script, "add", "10.11.12.14", "two.hostedit.test", `--c
 assert.equal(await resolve("two.hostedit.test"), "10.11.12.14");
 assert.equal(JSON.parse(hostedit("list", "two.hostedit.test", "--json"))[0].comment, note);
 assert.throws(() => runElevated(program, [...script, "add", "10.11.12.15", "three.hostedit.test", "--file", path, "--expect", "0"]), /changed in the meantime/);
+
+// Doctor, on a healthy name and on ones broken on purpose.
+const healthy = doctor("one.hostedit.test");
+assert.deepEqual([healthy.entry, healthy.resolves, healthy.browser], ["ok", "ok", "note"]);
+assert.equal(JSON.parse(hostedit("disable", "one.hostedit.test", "--elevate", "--json")).changed, true);
+assert.equal(doctor("one.hostedit.test").entry, "problem");
+assert.equal(doctor("www.two.hostedit.test").entry, "problem");
+const known = JSON.parse(run("doctor", "two.hostedit.test", "--json").text);
+assert.match(known.checks.find((c) => c.name === "resolves").message, /10\.11\.12\.14/);
 
 const backups = JSON.parse(hostedit("backups", "--json"));
 hostedit("restore", backups.at(-1).name, "--elevate");

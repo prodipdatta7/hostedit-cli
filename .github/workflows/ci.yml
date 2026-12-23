@@ -21,7 +21,13 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm run typecheck
+      - name: Install the shells that completion is tested in
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq zsh fish
       - run: npm test
+        env:
+          # Completion has to be tested in these, not skipped.
+          HOSTEDIT_SHELLS: ${{ runner.os == 'Windows' && 'powershell' || runner.os == 'macOS' && 'bash zsh' || 'bash zsh fish' }}
       - run: npm run build
       - name: Check that dist matches the source
         run: git diff --exit-code -- dist
