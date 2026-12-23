@@ -69,7 +69,7 @@ export function elevationScript(program: string, args: string[]): string {
 }
 
 /** Runs hostedit again with administrator rights and waits for it. */
-export function runElevated(args: string[], platform: NodeJS.Platform = process.platform, env: Env = process.env): void {
+export function runElevated(program: string, args: string[], platform: NodeJS.Platform = process.platform, env: Env = process.env): void {
   const { status, error } =
     platform === "win32"
       ? spawnSync(
@@ -78,11 +78,11 @@ export function runElevated(args: string[], platform: NodeJS.Platform = process.
             "-NoProfile",
             "-NonInteractive",
             "-EncodedCommand",
-            Buffer.from(elevationScript(process.execPath, args), "utf16le").toString("base64"),
+            Buffer.from(elevationScript(program, args), "utf16le").toString("base64"),
           ],
           { stdio: "ignore", windowsHide: true },
         )
-      : spawnSync("sudo", ["--", process.execPath, ...args], { stdio: "inherit" });
+      : spawnSync("sudo", ["--", program, ...args], { stdio: "inherit" });
   if (error) throw new PermissionError(`Couldn't ask for administrator rights: ${error.message}`);
   if (status === 0) return;
   if (platform === "win32" && status === UAC_REFUSED) {

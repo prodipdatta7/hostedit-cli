@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+// HOSTEDIT_PROGRAM runs the same tests against a standalone program.
+const BUILT = process.env["HOSTEDIT_PROGRAM"];
+const PROGRAM = BUILT ? resolve(BUILT) : process.execPath;
+const SCRIPT = BUILT ? [] : [fileURLToPath(new URL("../src/cli.ts", import.meta.url))];
 
 function sandbox(t: TestContext, content = "127.0.0.1 localhost\n") {
   const dir = fs.mkdtempSync(join(tmpdir(), "hostedit-"));
@@ -16,11 +19,26 @@ function sandbox(t: TestContext, content = "127.0.0.1 localhost\n") {
   fs.writeFileSync(file, content);
   const env = { ...process.env, HOSTEDIT_ELEVATE: "" };
   const run = (...args: string[]) => {
-    const r = spawnSync(process.execPath, [CLI, ...args, "--file", file], { encoding: "utf8", env });
+    const r = spawnSync(PROGRAM, [...SCRIPT, ...args, "--file", file], { encoding: "utf8", env });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   return { dir, file, env, run, read: () => fs.readFileSync(file, "utf8"), others: () => fs.readdirSync(dir).filter((n) => n !== "hosts") };
 }
+
+test("says which version it is", () => {
+  const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(spawnSync(PROGRAM, [...SCRIPT, "--version"], { encoding: "utf8" }).stdout, `${version}\n`);
+});
+
+test("a standalone program ignores NODE_OPTIONS", { skip: !BUILT }, (t) => {
+  // It would otherwise let a variable load code into a run with administrator rights.
+  const s = sandbox(t);
+  const trap = join(s.dir, "trap.cjs");
+  fs.writeFileSync(trap, 'console.log("loaded");');
+  const env = { ...s.env, NODE_OPTIONS: `--require "${trap.replaceAll("\\", "/")}"` };
+  assert.match(spawnSync(process.execPath, ["-e", ""], { encoding: "utf8", env }).stdout, /loaded/, "the trap works on Node itself");
+  assert.doesNotMatch(spawnSync(PROGRAM, ["path"], { encoding: "utf8", env }).stdout, /loaded/);
+});
 
 test("add, set, disable, enable and remove from end to end", (t) => {
   const s = sandbox(t);
@@ -53,7 +71,7 @@ test("a block list with 150,000 entries works", async (t) => {
   const run = (...args: string[]) => {
     const s = sandbox(t, lines);
     return new Promise<{ code: number | null; out: string; err: string; file: string }>((done) => {
-      const p = spawn(process.execPath, [CLI, ...args, "--file", s.file], { env: s.env });
+      const p = spawn(PROGRAM, [...SCRIPT, ...args, "--file", s.file], { env: s.env });
       let out = "";
       let err = "";
       p.stdout.on("data", (d) => (out += d));
@@ -157,7 +175,7 @@ test("a change planned against older content isn't written", (t) => {
 test("many at once lose nothing", async (t) => {
   const s = sandbox(t);
   const codes = await Promise.all(
-    Array.from({ length: 8 }, (_, i) => new Promise((done) => spawn(process.execPath, [CLI, "add", "10.0.0.1", `h${i}.test`, "-f", s.file], { env: s.env }).on("exit", done))),
+    Array.from({ length: 8 }, (_, i) => new Promise((done) => spawn(PROGRAM, [...SCRIPT, "add", "10.0.0.1", `h${i}.test`, "-f", s.file], { env: s.env }).on("exit", done))),
   );
   assert.deepEqual(codes, Array(8).fill(0));
   assert.equal(s.read().trim().split("\n").length, 9);

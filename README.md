@@ -103,6 +103,7 @@ npm test             # uses throwaway files, never the real hosts file
 npm run typecheck
 npm run build        # updates dist, which is committed; CI checks that it matches
 npm link             # puts your copy on the PATH
+npm run build:standalone   # one program in build/ that needs no Node; building it takes Node 25.5 or newer
 ```
 
 | File | What it holds |
@@ -113,4 +114,5 @@ npm link             # puts your copy on the PATH
 | `src/validate.ts` | Names, addresses, comments |
 | `src/table.ts` | The table |
 | `src/cli.ts` | Commands and output |
+| `scripts/standalone.mjs` | Builds the standalone program (a preview, not released yet) |
 | `scripts/ci-real-hosts.mjs` | A test on the real hosts file, for throwaway CI machines only |

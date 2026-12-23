@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
+import { getAsset, isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import * as document from "./document.js";
@@ -78,6 +79,9 @@ const COMMANDS                           = {
 const ALIASES                         = { ls: "list", rm: "remove" };
 
 const PROTECTED = new Set(["localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback", "broadcasthost", hostname().toLowerCase()]);
+
+/** What Node has to be told to run. The standalone program is Node and script in one. */
+const SCRIPT = isSea() ? [] : [fileURLToPath(import.meta.url)];
 
 const CODES = { bold: 1, dim: 2, red: 31, green: 32, yellow: 33, cyan: 36 };
 const paint        = (style, text) => (process.stdout.isTTY && !process.env["NO_COLOR"] ? `\x1b[${CODES[style]}m${text}\x1b[0m` : text);
@@ -163,7 +167,7 @@ function change(path        , plan                            , values        , 
       const elevate = values.elevate || (process.env["HOSTEDIT_ELEVATE"] === "1" && values.expect === undefined);
       if (!elevate) throw new PermissionError(`${e.message}\n${platform.permissionHint()}`);
       report(`Asking for administrator rights to change ${path}`);
-      platform.runElevated([fileURLToPath(import.meta.url), ...rerun, "--file", path, "--expect", store.sha256(before)]);
+      platform.runElevated(process.execPath, [...SCRIPT, ...rerun, "--file", path, "--expect", store.sha256(before)]);
       if (!store.read(path).equals(after)) throw new CliError(`${path} doesn't hold the expected content. Run "hostedit check" and "hostedit backups".`);
       return out(`Done. Backup: ${store.backups(path)[0]?.name ?? "not found"}`);
     }
@@ -267,7 +271,8 @@ function list(path        , filter                    , values        )       {
 function main(argv          )         {
   const { values, positionals } = parseCommandLine(argv);
   if (values.version) {
-    out(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
+    const manifest = isSea() ? getAsset("package.json", "utf8") : readFileSync(new URL("../package.json", import.meta.url), "utf8");
+    out(JSON.parse(manifest).version);
     return EXIT.ok;
   }
   const [typed, ...args] = positionals;
