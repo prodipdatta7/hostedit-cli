@@ -9,6 +9,7 @@ A preview of hostedit as a single program that doesn't need Node.js. It works th
 - **These programs aren't signed yet.** Windows and macOS may warn about them or block them, and the Windows
   administrator prompt will say the publisher is unknown. Check your download against `SHA256SUMS`.
 - The Linux programs are tested on Ubuntu. Alpine isn't supported.
+- On Linux, if it says `libatomic.so.1` is missing, install that library first. On Ubuntu or Debian: `sudo apt install libatomic1`.
 - If you already have Node.js, the npm version is much smaller. The README's install command still gets the latest full release.
 
 ## 0.2.1

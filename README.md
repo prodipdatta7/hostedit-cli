@@ -5,26 +5,101 @@ Works on Windows, macOS and Linux. It has no runtime dependencies.
 
 ## Install
 
-You need Node.js 22.13 or newer. This installs the latest release, and the same command updates it later:
+**With Node.js** 22.13 or newer. This installs the latest release, and the same command updates it later:
 
 ```
 npm install -g https://github.com/prodipdatta7/hostedit-cli/releases/latest/download/hostedit.tgz
 hostedit --version
 ```
 
-Don't have Node.js? Programs that run without it are in preview on the
-[releases page](https://github.com/prodipdatta7/hostedit-cli/releases). They aren't signed yet, so your system may warn about them.
+**Without Node.js**, as a single program. This is a preview and isn't signed yet, so your system may warn about it.
+On an ARM computer or a Mac with Apple silicon, write `arm64` instead of `x64`.
 
-To remove it: `npm uninstall -g hostedit`. Your hosts file and its backups stay as they are.
+Windows, in PowerShell:
 
-## Try it safely first
+```
+curl.exe -L -o hostedit.zip https://github.com/prodipdatta7/hostedit-cli/releases/download/v0.3.0-preview.1/hostedit-windows-x64.zip
+Expand-Archive hostedit.zip hostedit
+cd hostedit
+.\hostedit.exe --version
+```
 
-`-n` shows a change without making it, and `-f` works on any other file:
+macOS or Linux (for Linux, write `linux` instead of `macos`):
+
+```
+curl -L https://github.com/prodipdatta7/hostedit-cli/releases/download/v0.3.0-preview.1/hostedit-macos-x64.tar.gz | tar -xz
+./hostedit --version
+```
+
+Then type `.\hostedit.exe` or `./hostedit` wherever this page says `hostedit`.
+
+## First try
+
+### 1. Practise on a file that isn't the real one
+
+Make a practice file. In PowerShell:
+
+```
+Set-Content practice "127.0.0.1 localhost"
+```
+
+On macOS or Linux:
+
+```
+echo "127.0.0.1 localhost" > practice
+```
+
+Now change it, look at it, and undo it. `-f practice` keeps every command away from the real file:
+
+```
+hostedit add 127.0.0.1 shop.test -c "my first entry" -f practice
+hostedit list -f practice
+hostedit disable shop.test -f practice
+hostedit list -f practice
+hostedit restore -f practice
+hostedit list -f practice
+hostedit backups -f practice
+```
+
+You should see `shop.test` become active, then disabled, then active again after `restore`.
+
+### 2. Try the real hosts file
+
+Look first. These two change nothing, because `-n` only shows what would happen:
 
 ```
 hostedit list
-hostedit add 127.0.0.1 api.test -n
+hostedit add 127.0.0.1 hostedit-try.test -n
 ```
+
+Then do it for real. `-e` asks for administrator rights:
+
+```
+hostedit add 127.0.0.1 hostedit-try.test -e
+ping hostedit-try.test
+```
+
+`ping` should show `127.0.0.1`, which means your computer uses the new entry. Press Ctrl+C if it keeps going.
+Now take the entry out again:
+
+```
+hostedit remove hostedit-try.test -e
+```
+
+### 3. Clean up
+
+Delete `practice` and the `practice.hostedit-...bak` files next to it. To remove hostedit itself, run
+`npm uninstall -g hostedit`, or delete the program if you downloaded it. Your hosts file stays as it is, and so do
+its backups, the `hosts.hostedit-...bak` files in the folder that `hostedit path` shows.
+
+### If something goes wrong
+
+- **"running scripts is disabled on this system"** in PowerShell: type `hostedit.cmd` instead of `hostedit`.
+- **"libatomic.so.1: cannot open shared object file"** on Linux: the program needs one small system library.
+  On Ubuntu or Debian, run `sudo apt install libatomic1`.
+- **"isn't allowed to change"**: add `-e`, or open the terminal as administrator.
+- **The real file looks wrong**: `hostedit restore -e` undoes the last change.
+- **Anything else**: please [open an issue](https://github.com/prodipdatta7/hostedit-cli/issues) with the command and what it printed.
 
 ## Use
 
