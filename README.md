@@ -12,6 +12,9 @@ npm install -g https://github.com/prodipdatta7/hostedit-cli/releases/latest/down
 hostedit --version
 ```
 
+Don't have Node.js? Programs that run without it are in preview on the
+[releases page](https://github.com/prodipdatta7/hostedit-cli/releases). They aren't signed yet, so your system may warn about them.
+
 To remove it: `npm uninstall -g hostedit`. Your hosts file and its backups stay as they are.
 
 ## Try it safely first
@@ -114,5 +117,5 @@ npm run build:standalone   # one program in build/ that needs no Node; building 
 | `src/validate.ts` | Names, addresses, comments |
 | `src/table.ts` | The table |
 | `src/cli.ts` | Commands and output |
-| `scripts/standalone.mjs` | Builds the standalone program (a preview, not released yet) |
+| `scripts/standalone.mjs` | Builds and packs the standalone program |
 | `scripts/ci-real-hosts.mjs` | A test on the real hosts file, for throwaway CI machines only |

@@ -1,9 +1,11 @@
-# Builds the standalone programs and tests each on its own system. It publishes nothing.
+# Builds the standalone programs and tests each on its own system.
+# It publishes nothing itself: release.yml calls it and collects the results.
 name: standalone
 on:
   push:
     branches: ["**"]
   pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -27,3 +29,21 @@ jobs:
           HOSTEDIT_PROGRAM: ${{ startsWith(matrix.os, 'windows') && 'build/hostedit.exe' || 'build/hostedit' }}
       - name: Change this machine's real hosts file with it and put it back
         run: node scripts/ci-real-hosts.mjs ${{ startsWith(matrix.os, 'windows') && 'build/hostedit.exe' || 'build/hostedit' }}
+      - name: Check that the packed program runs
+        shell: bash
+        run: |
+          mkdir unpacked
+          if [ "$RUNNER_OS" = Windows ]; then unzip -q build/hostedit-*.zip -d unpacked; else tar -xzf build/hostedit-*.tar.gz -C unpacked; fi
+          ls -l unpacked
+          test "$(unpacked/hostedit --version | tr -d '\r')" = "$(node -p "require('./package.json').version")"
+      - name: Hand it to the release
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: standalone-${{ matrix.os }}
+          path: |
+            build/hostedit-*.zip
+            build/hostedit-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

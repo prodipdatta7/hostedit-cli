@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0-preview.1
+
+A preview of hostedit as a single program that doesn't need Node.js. It works the same as 0.2.1.
+
+- Pick the file for your system: `windows`, `macos` or `linux`, then `arm64` for ARM and Apple silicon, or `x64` for the rest.
+- Unpack it and run `hostedit` in a terminal. It has no window, so double-clicking it does nothing useful.
+- **These programs aren't signed yet.** Windows and macOS may warn about them or block them, and the Windows
+  administrator prompt will say the publisher is unknown. Check your download against `SHA256SUMS`.
+- The Linux programs are tested on Ubuntu. Alpine isn't supported.
+- If you already have Node.js, the npm version is much smaller. The README's install command still gets the latest full release.
+
 ## 0.2.1
 
 - `hostedit list` no longer crashes when a very large hosts file is piped to another program.
