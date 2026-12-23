@@ -5,10 +5,10 @@ Works on Windows, macOS and Linux. It has no runtime dependencies.
 
 ## Install
 
-You need Node.js 22.13 or newer. The same command also updates it later:
+You need Node.js 22.13 or newer. This installs the latest release, and the same command updates it later:
 
 ```
-npm install -g https://github.com/prodipdatta7/hostedit-cli/archive/main.tar.gz
+npm install -g https://github.com/prodipdatta7/hostedit-cli/releases/latest/download/hostedit.tgz
 hostedit --version
 ```
 
@@ -101,7 +101,7 @@ Needs Node.js 22.18 or newer, which runs the TypeScript directly.
 npm install
 npm test             # uses throwaway files, never the real hosts file
 npm run typecheck
-npm run build        # updates dist, which is committed so npm can install from GitHub
+npm run build        # updates dist, which is committed; CI checks that it matches
 npm link             # puts your copy on the PATH
 ```
 

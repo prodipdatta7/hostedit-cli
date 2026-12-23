@@ -1,0 +1,30 @@
+name: Something doesn't work
+description: Report a bug in hostedit
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security problem, use **Report a vulnerability** on the Security page instead.
+        Hosts files can hold private names. Replace them before you paste anything here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the command you ran and everything it printed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: hostedit version
+      description: The output of `hostedit --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, macOS, Linux, WSL]
+    validations:
+      required: true

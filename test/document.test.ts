@@ -129,6 +129,14 @@ test("diff lists exactly the lines that changed", () => {
   assert.deepEqual(show("x\ny\nx\n", "y\nx\n"), ["-1x"]);
 });
 
+test("diff stays quick on two large, different files", () => {
+  const list = (tag: string) => parse(Buffer.from(Array.from({ length: 150_000 }, (_, i) => `0.0.0.0 ${i % 2 ? "same" : tag}${i}.test\n`).join("")));
+  const started = performance.now();
+  assert.equal(d.diff(list("old"), list("new")).length, 150_000);
+  // Searching the whole file for every line took over a minute here.
+  assert.ok(performance.now() - started < 20_000);
+});
+
 test("printing can't send control codes to the terminal", () => {
   assert.doesNotMatch(d.printable("\x1b[31mred\x07"), /[\x00-\x1f]/);
 });

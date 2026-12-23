@@ -47,6 +47,34 @@ test("list says what state each entry is in, and stays plain when piped", (t) =>
   assert.doesNotMatch(s.run("list").out, /[│\x1b]/);
 });
 
+test("a block list with 150,000 entries works", async (t) => {
+  const lines = Array.from({ length: 150_000 }, (_, i) => `0.0.0.0 ads${i}.test\n`).join("");
+  // Each command gets a file of its own, so they can run side by side.
+  const run = (...args: string[]) => {
+    const s = sandbox(t, lines);
+    return new Promise<{ code: number | null; out: string; err: string; file: string }>((done) => {
+      const p = spawn(process.execPath, [CLI, ...args, "--file", s.file], { env: s.env });
+      let out = "";
+      let err = "";
+      p.stdout.on("data", (d) => (out += d));
+      p.stderr.on("data", (d) => (err += d));
+      p.on("close", (code) => done({ code, out, err, file: s.read() }));
+    });
+  };
+  const [list, json, check, add, remove] = await Promise.all([
+    run("list"),
+    run("list", "--json"),
+    run("check"),
+    run("add", "127.0.0.1", "api.test"),
+    run("remove", "ads149999.test"),
+  ]);
+  for (const r of [list, json, check, add, remove]) assert.equal(r.code, 0, r.err);
+  assert.equal(list.out.trim().split("\n").length, 150_000);
+  assert.equal(JSON.parse(json.out).length, 150_000);
+  assert.equal(add.file, `${lines}127.0.0.1 api.test\n`);
+  assert.equal(remove.file, lines.replace("0.0.0.0 ads149999.test\n", ""));
+});
+
 test("when one of several names is refused, none is written", (t) => {
   const s = sandbox(t, "1.1.1.1 b\n");
   assert.equal(s.run("add", "2.2.2.2", "a", "b").code, 1);

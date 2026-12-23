@@ -240,6 +240,7 @@ export function diff(before     , after     )            {
   const a = before.lines.map((l) => l.text);
   const b = after.lines.map((l) => l.text);
   const inB = new Set(b);
+  const lastInA = new Map(a.map((text, n) => [text, n]));
   const rows            = [];
   let i = 0;
   let j = 0;
@@ -247,7 +248,7 @@ export function diff(before     , after     )            {
     if (i < a.length && j < b.length && a[i] === b[j]) {
       i++;
       j++;
-    } else if (i < a.length && (j >= b.length || !inB.has(a[i] ) || a.indexOf(b[j] , i) !== -1)) {
+    } else if (i < a.length && (j >= b.length || !inB.has(a[i] ) || (lastInA.get(b[j] ) ?? -1) >= i)) {
       rows.push({ sign: "-", line: i + 1, text: a[i]  });
       i++;
     } else {

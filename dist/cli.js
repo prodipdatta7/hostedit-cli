@@ -246,7 +246,8 @@ function list(path        , filter                    , values        )       {
     ];
     if (process.stdout.isTTY) out(paint("dim", path));
     show(columns, cells, () => {
-      const width = Math.max(...rows.map((r) => r.ip.length));
+      // Not Math.max(...): a block list has more rows than a call can take arguments.
+      const width = rows.reduce((max, r) => Math.max(max, r.ip.length), 0);
       return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.comment ? `  # ${r.comment}` : ""}`);
     });
   }

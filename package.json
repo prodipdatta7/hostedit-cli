@@ -1,7 +1,12 @@
 {
   "name": "hostedit",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Edit the operating system's hosts file safely from the command line",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/prodipdatta7/hostedit-cli.git"
+  },
   "private": true,
   "type": "module",
   "bin": {

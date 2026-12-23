@@ -1,0 +1,44 @@
+# Push a tag such as v0.2.1 to make a release. Nothing is released unless every test passes.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag, package.json and changelog agree
+        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME"
+  test:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Pack it, always under the same name so the install link never changes
+        run: |
+          npm pack
+          mv hostedit-*.tgz hostedit.tgz
+          sha256sum hostedit.tgz > SHA256SUMS
+      - name: Check that the packed file installs and runs
+        run: |
+          npm install -g ./hostedit.tgz
+          test "v$(hostedit --version)" = "$GITHUB_REF_NAME"
+          hostedit list
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" hostedit.tgz SHA256SUMS --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
