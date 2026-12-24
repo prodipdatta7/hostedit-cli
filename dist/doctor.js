@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { win32 } from "node:path";
 
+import { owners } from "./profiles.js";
 import { isLoopback, sameIp } from "./validate.js";
 
 
@@ -39,7 +40,8 @@ const list = (items                   )         => [...new Set(items)].join(" an
 export function diagnose({ host, doc, resolved, whyNot, proxies, wsl, platform }       )          {
   const checks          = [];
   const add = (name               , status                 , message        , next                = null)       => void checks.push({ name, status, message, next });
-  const numbered = doc.lines.map((l, i) => ({ ...l, line: i + 1 }));
+  const owner = owners(doc);
+  const numbered = doc.lines.map((l, i) => ({ ...l, line: i + 1, profile: owner[i] ?? null }));
   const named = numbered.filter((l) => l.hosts.some((h) => h.toLowerCase() === host));
   const active = named.filter((l) => l.kind === "entry");
   const disabled = named.filter((l) => l.kind === "disabled");
@@ -47,6 +49,9 @@ export function diagnose({ host, doc, resolved, whyNot, proxies, wsl, platform }
 
   if (active.length > 0) {
     add("entry", "ok", `${host} points to ${list(active.map((l) => l.ip))} in the hosts file (${where(active)}).`);
+  } else if (disabled.length > 0 && disabled.every((l) => l.profile && !l.profile.on)) {
+    const names = [...new Set(disabled.map((l) => l.profile .name))];
+    add("entry", "problem", `${host} is in profile ${names.join(" and ")}, which ${names.length > 1 ? "are" : "is"} off (${where(disabled)}).`, `Turn it on: hostedit use ${names[0]}`);
   } else if (disabled.length > 0) {
     add("entry", "problem", `${host} is in the hosts file, but disabled (${where(disabled)}).`, `Turn it on: hostedit enable ${host}`);
   } else if (/(^|\.)localhost$/.test(host) && resolved?.some(isLoopback)) {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- Profiles: keep sets of entries, such as local and staging, and switch between them with `hostedit use <profile>`.
+  The README shows how. They're stored in the hosts file itself, so backups and `restore` cover them.
+- `hostedit profile list`, `show`, `move` and `delete`, and `--profile` on `add`, `set`, `remove`, `disable`, `enable` and `note`.
+- `list` shows each entry's profile, `check` finds damaged ones, and `doctor` says when an entry's profile is off.
+
+The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
+macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.
+
 ## 0.4.0
 
 - `hostedit note <host> <text>` puts a note on an entry you already have, also a disabled one. `--clear` takes it off.

@@ -74,7 +74,7 @@ export function printable(text        )         {
   return decode(text).replace(/\t/g, "    ").replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
 }
 
-function defaultEol(doc     , platform                  = process.platform)         {
+export function defaultEol(doc     , platform                  = process.platform)         {
   const crlf = doc.lines.filter((l) => l.eol === "\r\n").length;
   const lf = doc.lines.filter((l) => l.eol === "\n").length;
   if (crlf === lf) return platform === "win32" ? "\r\n" : "\n";
@@ -93,7 +93,7 @@ function pieces(line      )                                   {
 }
 
 /** The line without that name, or null when no name is left on it. */
-function withoutHost(line      , host        )              {
+export function withoutHost(line      , host        )              {
   if (line.hosts.every((h) => sameName(h, host))) return null;
   const [before, ip, names, comment] = pieces(line);
   const kept = names.replace(/[ \t]+([^ \t]+)/g, (all, name        ) => (sameName(name, host) ? "" : all));
@@ -116,7 +116,7 @@ function withNote(line      , note        )       {
 const has = (line      , host        )          => line.hosts.some((h) => sameName(h, host));
 
 /** Splices after an unterminated last line would glue two lines together. */
-function terminated(doc     , lines        )      {
+export function terminated(doc     , lines        )      {
   const eol = defaultEol(doc);
   return { ...doc, lines: lines.map((l, i) => (l.eol === "" && i < lines.length - 1 ? { ...l, eol } : l)) };
 }
@@ -183,12 +183,19 @@ export function remove(doc     , s          , includeDisabled = false)      {
   return terminated(doc, lines);
 }
 
+/** The line with that name and no other. */
+export function only(line      , host        )       {
+  if (line.hosts.every((h) => sameName(h, host))) return line;
+  const [before, ip, , comment] = pieces(line);
+  return makeLine(`${before}${ip} ${host}${comment ? ` ${comment}` : ""}`, line.eol);
+}
+
 /** Moves one name to a line of its own, leaving its neighbours as they are. */
 function extract(line      , host        , convert                          )         {
   const rest = withoutHost(line, host);
-  if (!rest) return [makeLine(convert(line.text), line.eol)];
-  const [before, ip, , comment] = pieces(line);
-  return [rest, makeLine(convert(`${before}${ip} ${host}${comment ? ` ${comment}` : ""}`), line.eol)];
+  const own = only(line, host);
+  const converted = makeLine(convert(own.text), own.eol);
+  return rest ? [rest, converted] : [converted];
 }
 
 export function disable(doc     , s          )      {

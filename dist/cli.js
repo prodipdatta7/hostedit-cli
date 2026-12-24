@@ -11,10 +11,11 @@ import * as document from "./document.js";
 
 import { ChangedError, CliError, EXIT, PermissionError } from "./errors.js";
 import * as platform from "./platform.js";
+import * as profiles from "./profiles.js";
 import * as store from "./store.js";
 import { closest } from "./suggest.js";
 import { table,                                    } from "./table.js";
-import { destination, hostProblem, isLoopback, requireComment, requireHost, requireIp } from "./validate.js";
+import { canonicalIp, destination, hostProblem, isLoopback, requireComment, requireHost, requireIp } from "./validate.js";
 
 const HELP = `hostedit: edit this computer's hosts file safely
 
@@ -26,6 +27,12 @@ Usage
   hostedit disable <host>...         Comment names out
   hostedit enable <host>...          Bring disabled names back
   hostedit note <host> <text>        Put a note on an entry; --clear takes it off
+  hostedit use <profile>             Turn a profile on and the others off (--none: all off)
+  hostedit profile list              Show the profiles
+  hostedit profile show <name>       Show the entries in one
+  hostedit profile move <name> <host>...
+                                     Move entries you already have into a profile
+  hostedit profile delete <name>     Delete a profile and its entries
   hostedit check                     Look for broken, repeated or clashing lines
   hostedit doctor <host>             Find out why a name doesn't go where you expect
   hostedit backups                   List the automatic backups
@@ -41,6 +48,8 @@ Options
   -c, --note <text>    Note to put after the entry (add, set); --comment works too
       --clear          Take the note off (note)
       --ip <ip>        Only the entry with this address (remove, disable, enable, note)
+  -p, --profile <name> Work on the entries in a profile; "none" means those in no profile
+                       (add, set, remove, disable, enable, note). "add" makes it if needed
   -a, --all            Delete disabled entries too (remove)
       --active         Leave out disabled entries (list)
       --force          Allow changes to localhost and this computer's own name
@@ -61,6 +70,8 @@ const OPTIONS = {
   note: { type: "string" },
   clear: { type: "boolean" },
   ip: { type: "string" },
+  profile: { type: "string", short: "p" },
+  none: { type: "boolean" },
   all: { type: "boolean", short: "a" },
   active: { type: "boolean" },
   force: { type: "boolean" },
@@ -76,12 +87,14 @@ const OPTIONS = {
 const WRITE           = ["dry-run", "elevate", "json", "file", "expect"];
 const COMMANDS                           = {
   list: ["active", "json", "file"],
-  add: [...WRITE, "comment", "note", "force"],
-  set: [...WRITE, "comment", "note", "force"],
-  remove: [...WRITE, "ip", "all", "force"],
-  disable: [...WRITE, "ip", "force"],
-  enable: [...WRITE, "ip"],
-  note: [...WRITE, "comment", "note", "clear", "ip"],
+  add: [...WRITE, "comment", "note", "profile", "force"],
+  set: [...WRITE, "comment", "note", "profile", "force"],
+  remove: [...WRITE, "ip", "profile", "all", "force"],
+  disable: [...WRITE, "ip", "profile", "force"],
+  enable: [...WRITE, "ip", "profile"],
+  note: [...WRITE, "comment", "note", "clear", "ip", "profile"],
+  use: [...WRITE, "none", "force"],
+  profile: [...WRITE, "ip", "force"],
   check: ["json", "file"],
   doctor: ["json", "file"],
   backups: ["json", "file"],
@@ -89,6 +102,7 @@ const COMMANDS                           = {
   path: ["json", "file"],
   completion: [],
 };
+const PROFILE_ACTIONS = ["list", "show", "move", "delete"];
 const ALIASES                         = { ls: "list", rm: "remove" };
 
 const PROTECTED = new Set(["localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback", "broadcasthost", hostname().toLowerCase()]);
@@ -127,8 +141,55 @@ function guard(names          , values        , action        )       {
   }
 }
 
+/** Refuses when switching entries as a group would change where a name this computer relies on goes. */
+function guardGroup(before     , after     , values        )      {
+  const goes = (doc     , name        )           =>
+    [...new Set(doc.lines.filter((l) => l.kind === "entry" && l.hosts.some((h) => h.toLowerCase() === name)).map((l) => canonicalIp(l.ip)))].sort();
+  for (const name of PROTECTED) {
+    const now = goes(after, name);
+    if (goes(before, name).join() !== now.join() && (now.length === 0 || !now.every(isLoopback))) guard([name], values, "change");
+  }
+  return after;
+}
+
+const usingProfile = (name        )         => `Turn it on: hostedit use ${name}`;
+
+/** What to know about a change that was made to a profile that is off. */
+function notInEffect(command        , args          , profile                    , after     )                {
+  const hosts = command === "add" || command === "set" ? args.slice(1) : command === "profile" && args[0] === "move" ? args.slice(2) : [];
+  const named = command === "profile" ? args[1] : profile;
+  const target = profiles.scan(after).profiles.find((p) => p.name === named?.toLowerCase());
+  if (hosts.length > 0 && target && !target.on) return `Profile ${target.name} is off, so this isn't in effect yet. ${usingProfile(target.name)}`;
+  const owner = profiles.owners(after);
+  for (const host of hosts.map((h) => h.toLowerCase())) {
+    const at = after.lines.flatMap((l, i) => (l.hosts.some((h) => h.toLowerCase() === host) ? [{ l, p: owner[i] }] : []));
+    const off = at.find(({ p }) => p && !p.on)?.p;
+    if (off && !at.some(({ l }) => l.kind === "entry")) return `Profile ${off.name} is off, so ${host} isn't in effect yet. ${usingProfile(off.name)}`;
+  }
+  return null;
+}
+
 /** Turns the arguments into one function from the current file to the new one. */
 function planner(command        , args          , values        )                    {
+  if (command === "use") {
+    if ((args.length === 1) === (values.none ?? false)) throw usage("Usage: hostedit use <profile>, or: hostedit use --none");
+    const name = values.none ? null : profiles.requireProfile(args[0] );
+    return (doc) => guardGroup(doc, profiles.use(doc, name), values);
+  }
+  if (command === "profile") {
+    const [action, given, ...names] = args;
+    if (values.ip !== undefined && action !== "move") throw usage(`"hostedit profile ${action}" has no --ip option.`);
+    if (action === "delete" && given && names.length === 0) {
+      const name = profiles.requireProfile(given);
+      return (doc) => guardGroup(doc, profiles.drop(doc, name), values);
+    }
+    if (action !== "move" || !given || names.length === 0) throw usage(`Usage: hostedit profile ${action} <name>${action === "move" ? " <host>..." : ""}`);
+    const name = profiles.requireProfile(given);
+    const hosts = names.map(requireHost);
+    const ip = values.ip === undefined ? undefined : requireIp(values.ip);
+    return (doc) => guardGroup(doc, hosts.reduce((d, host) => profiles.move(d, name, { host, ip }), doc), values);
+  }
+  const profile = values.profile === undefined || values.profile.toLowerCase() === profiles.NONE ? values.profile?.toLowerCase() : profiles.requireProfile(values.profile);
   if (command === "add" || command === "set") {
     const [address, ...names] = args;
     if (!address || names.length === 0) throw usage(`Usage: hostedit ${command} <ip> <host>...`);
@@ -137,8 +198,10 @@ function planner(command        , args          , values        )               
     const hosts = names.map(requireHost);
     const comment = requireComment(values.comment ?? "");
     if (!isLoopback(ip)) guard(hosts, values, "point elsewhere with");
-    const edit = command === "add" ? document.add : document.set;
-    return (doc) => hosts.reduce((d, h) => edit(d, ip, h, comment), doc);
+    if (command === "add" && profile !== undefined && profile !== profiles.NONE) return (doc) => hosts.reduce((d, h) => profiles.add(d, profile, ip, h, comment), doc);
+    // Without a profile, "add" looks at the whole file: a name that is in use anywhere is in use.
+    if (command === "add") return (doc) => hosts.reduce((d, h) => document.add(d, ip, h, comment), doc);
+    return (doc) => hosts.reduce((d, host) => profiles.edit(d, { host }, { profile, adds: true }, (part) => document.set(part, ip, host, comment)), doc);
   }
   if (command === "note") {
     const [name, ...words] = args;
@@ -151,7 +214,7 @@ function planner(command        , args          , values        )               
     // The rerun with administrator rights gets the note as an option, so one that starts with a dash is safe.
     values.comment = values.clear ? undefined : text;
     args.length = 1;
-    return (doc) => document.note(doc, selector, text);
+    return (doc) => profiles.edit(doc, selector, { profile }, (part) => document.note(part, selector, text));
   }
   if (args.length === 0) throw usage(`Usage: hostedit ${command} <host>...`);
   const hosts = args.map(requireHost);
@@ -159,8 +222,13 @@ function planner(command        , args          , values        )               
   if (command !== "enable") guard(hosts, values, command);
   return (doc) =>
     hosts.reduce((d, host) => {
-      if (command === "remove") return document.remove(d, { host, ip }, values.all);
-      return command === "disable" ? document.disable(d, { host, ip }) : document.enable(d, { host, ip });
+      const s = { host, ip };
+      if (command === "remove") return profiles.edit(d, s, { profile }, (part) => document.remove(part, s, values.all));
+      if (command === "disable") return profiles.edit(d, s, { profile, whenOff: () => d }, (part) => document.disable(part, s));
+      const whenOff = (p                  )        => {
+        throw new CliError(`${host} is in profile ${p.name}, which is off. ${usingProfile(p.name)}`);
+      };
+      return profiles.edit(d, s, { profile, whenOff }, (part) => document.enable(part, s));
     }, doc);
 }
 
@@ -183,23 +251,33 @@ function showDiff(rows                           )       {
 const WSL_NOTE = "WSL rebuilds this file when it restarts, unless generateHosts=false is set in /etc/wsl.conf.";
 
 /** Makes the change, or shows it, and says what happened. */
-function change(path        , plan                            , values        , rerun          , restored                = null)       {
+function change(path        , plan                            , values        , rerun          , restored                = null, hint                                = () => null)       {
   for (let attempt = 1; ; attempt++) {
     const before = store.read(path);
     if (values.expect !== undefined && store.sha256(before) !== values.expect) throw new ChangedError(path);
     const after = plan(before);
     const same = after.equals(before);
-    const note = /^# This file was automatically generated by WSL/m.test(after.toString("latin1")) ? WSL_NOTE : null;
+    const wsl = /^# This file was automatically generated by WSL/m.test(after.toString("latin1")) && !values["dry-run"] && !same;
+    const note = [...(wsl ? [WSL_NOTE] : []), restored === null ? hint(document.parse(after)) : null].filter((n) => n !== null).join(" ") || null;
     const rows = same ? [] : changedLines(before, after);
     const result = (changed         , backup               )       =>
-      json({ ok: true, changed, dryRun: values["dry-run"] ?? false, path, restored, backup, diff: rows, note: changed ? note : null });
+      json({ ok: true, changed, dryRun: values["dry-run"] ?? false, path, restored, backup, diff: rows, note });
     const report = (title        )       => {
       if (values.json) return;
       out(title);
       showDiff(rows);
     };
-    if (same) return values.json ? result(false, null) : out("Nothing to change, it's already that way.");
-    if (values["dry-run"]) return values.json ? result(false, null) : report(`Dry run, nothing was written to ${path}`);
+    const finish = (text        )       => {
+      out(text);
+      if (note) out(`Note: ${note}`);
+    };
+    if (same) return values.json ? result(false, null) : finish("Nothing to change, it's already that way.");
+    if (values["dry-run"]) {
+      if (values.json) return result(false, null);
+      report(`Dry run, nothing was written to ${path}`);
+      if (note) out(`Note: ${note}`);
+      return;
+    }
     platform.assertNotReadOnly(path);
 
     let backup                          ;
@@ -214,14 +292,12 @@ function change(path        , plan                            , values        , 
       platform.runElevated(process.execPath, [...SCRIPT, ...rerun, "--file", path, "--expect", store.sha256(before)]);
       if (!store.read(path).equals(after)) throw new CliError(`${path} doesn't hold the expected content. Run "hostedit check" and "hostedit backups".`);
       const saved = store.backups(path)[0]?.name ?? null;
-      return values.json ? result(true, saved) : out(`Done. Backup: ${saved ?? "not found"}`);
+      return values.json ? result(true, saved) : finish(`Done. Backup: ${saved ?? "not found"}`);
     }
     if (values.expect !== undefined) return;
     if (values.json) return result(true, backup.name);
     report(`Changed ${path}`);
-    out(`Backup: ${backup.name}`);
-    if (note) out(`Note: ${note}`);
-    return;
+    return finish(`Backup: ${backup.name}`);
   }
 }
 
@@ -240,7 +316,7 @@ function show(columns          , rows          , plain                )       {
   for (const line of drawn ?? plain()) out(line);
 }
 
-const plural = (n        , word        )         => `${n} ${word}${n === 1 ? "" : "s"}`;
+const plural = (n        , word        , many = `${word}s`)         => `${n} ${n === 1 ? word : many}`;
 
 function ago(when      )         {
   const minutes = Math.round((Date.now() - when.getTime()) / 60_000);
@@ -250,27 +326,52 @@ function ago(when      )         {
   return `${plural(Math.round(minutes / 1440), "day")} ago`;
 }
 
-function list(path        , filter                    , values        )       {
+/** Everything wrong with the file, in the order of its lines. */
+const problems = (doc     )                   => [...document.check(doc), ...profiles.scan(doc).issues].sort((a, b) => a.line - b.line);
+
+function listProfiles(path        , values        )       {
+  const { profiles: all, issues } = profiles.scan(document.parse(store.read(path)));
+  const rows = all.map((p) => ({ name: p.name, status: p.on ? "on" : "off", entries: p.entries }));
+  if (values.json) return json(rows);
+  if (rows.length === 0) out("There are no profiles yet. Make one with: hostedit add 127.0.0.1 api.test --profile local");
+  else {
+    const cells = rows.map((r)         => [
+      { text: r.status === "on" ? "● on" : "○ off", paint: (t) => paint(r.status === "on" ? "green" : "dim", t) },
+      { text: r.name, paint: (t) => paint("bold", t) },
+      { text: String(r.entries) },
+    ]);
+    show([{ title: "Status" }, { title: "Profile", min: 10 }, { title: "Entries" }], cells, () => rows.map((r) => `${r.status.padEnd(3)}  ${r.name}  (${plural(r.entries, "entry", "entries")})`));
+    if (process.stdout.isTTY) out(paint("dim", "Switch with: hostedit use <profile>"));
+  }
+  for (const i of issues) process.stderr.write(`line ${i.line}: ${i.message}\n`);
+}
+
+function list(path        , filter                    , values        , only         )       {
   const doc = document.parse(store.read(path));
-  const issues = document.check(doc);
+  const issues = problems(doc);
+  if (only !== undefined) profiles.find(doc, only);
+  const owner = profiles.owners(doc);
   const troubled = new Set(issues.map((i) => i.line));
   const wanted = filter?.toLowerCase();
   const rows = doc.lines.flatMap((l, i) => {
     if (l.kind !== "entry" && (l.kind !== "disabled" || values.active)) return [];
+    const profile = owner[i]?.name ?? null;
+    if (only !== undefined && profile !== only) return [];
     const status = l.kind === "disabled" ? "disabled" : troubled.has(i + 1) ? "problem" : "active";
     const comment = document.commentOf(l).replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
-    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), comment };
-    return !wanted || [row.ip, row.status, row.pointsTo, comment, ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
+    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), comment, profile };
+    return !wanted || [row.ip, row.status, row.pointsTo, comment, profile ?? "", ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
   });
   if (values.json) return out(JSON.stringify(rows, null, 2));
 
   if (rows.length === 0) {
-    out(filter ? `No entries match "${filter}".` : 'There are no entries yet. Add one with: hostedit add 127.0.0.1 api.test');
+    out(only !== undefined ? `Profile ${only} is empty.` : filter ? `No entries match "${filter}".` : 'There are no entries yet. Add one with: hostedit add 127.0.0.1 api.test');
   } else {
     // What's in effect comes first. The line column still says where each one is.
     const sorted = [...rows.filter((r) => r.status !== "disabled"), ...rows.filter((r) => r.status === "disabled")];
     const mark = { active: "●", disabled: "○", problem: "▲" };
     const tone = { active: "green", disabled: "dim", problem: "yellow" }         ;
+    const grouped = rows.some((r) => r.profile !== null);
     const cells = sorted.map((r)         => {
       const status = r.status                     ;
       const quiet = (style                             ) => (t        ) =>
@@ -280,6 +381,7 @@ function list(path        , filter                    , values        )       {
         { text: r.hosts.join("\n"), paint: quiet("bold") },
         { text: r.ip, paint: quiet("cyan") },
         { text: r.pointsTo, paint: quiet(null) },
+        ...(grouped ? [{ text: r.profile ?? "", paint: quiet(null) }] : []),
         { text: r.comment, paint: quiet(null) },
         { text: String(r.line), paint: quiet("dim") },
       ];
@@ -289,6 +391,7 @@ function list(path        , filter                    , values        )       {
       { title: "Host", min: 16 },
       { title: "Address" },
       { title: "Points to", optional: true },
+      ...(grouped ? [{ title: "Profile", min: 8 }] : []),
       { title: "Note", min: 10 },
       { title: "Line", optional: true },
     ];
@@ -296,7 +399,7 @@ function list(path        , filter                    , values        )       {
     show(columns, cells, () => {
       // Not Math.max(...): a block list has more rows than a call can take arguments.
       const width = rows.reduce((max, r) => Math.max(max, r.ip.length), 0);
-      return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.comment ? `  # ${r.comment}` : ""}`);
+      return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.profile ? `  [${r.profile}]` : ""}${r.comment ? `  # ${r.comment}` : ""}`);
     });
   }
   if (!process.stdout.isTTY) return;
@@ -365,7 +468,7 @@ async function main(argv          )                  {
   if (!allowed) throw usage(`There is no command "${typed}".${didYouMean(typed, Object.keys(COMMANDS))}`);
   const stray = (Object.keys(values)            ).find((o) => !allowed.includes(o));
   if (stray) throw usage(`"hostedit ${command}" has no --${stray} option.`);
-  const most = { list: 1, restore: 1, doctor: 1, completion: 1, check: 0, backups: 0, path: 0 }[command] ?? Infinity;
+  const most = { list: 1, restore: 1, use: 1, doctor: 1, completion: 1, check: 0, backups: 0, path: 0 }[command] ?? Infinity;
   if (values.note !== undefined) {
     if (values.comment !== undefined) throw usage("--note and --comment are the same option. Use one of them.");
     values.comment = values.note;
@@ -397,7 +500,7 @@ async function main(argv          )                  {
       list(path, args[0], values);
       return EXIT.ok;
     case "check": {
-      const issues = document.check(document.parse(store.read(path)));
+      const issues = problems(document.parse(store.read(path)));
       if (values.json) out(JSON.stringify(issues, null, 2));
       else if (issues.length === 0) out("No problems found.");
       else for (const i of issues) out(`line ${i.line}: ${i.message}`);
@@ -429,16 +532,32 @@ async function main(argv          )                  {
       change(path, () => bytes, values, ["restore", backup.name], backup.name);
       return EXIT.ok;
     }
+    // Two of the profile commands only read. The others are changes like any other.
+    case "profile":
+      if (args[0] === "list" && args.length === 1) {
+        listProfiles(path, values);
+        return EXIT.ok;
+      }
+      if (args[0] === "show" && args.length === 2) {
+        list(path, undefined, values, profiles.requireProfile(args[1] ));
+        return EXIT.ok;
+      }
+      if (!PROFILE_ACTIONS.includes(args[0] ?? "")) {
+        throw usage(`${args[0] === undefined ? "" : `There is no "hostedit profile ${args[0]}".${didYouMean(args[0], PROFILE_ACTIONS)} `}Usage: hostedit profile <${PROFILE_ACTIONS.join("|")}>`);
+      }
+    // falls through
     default: {
       const plan = planner(command, args, values);
       const flags = [
         ...(values.comment === undefined ? [] : [`--comment=${values.comment}`]),
         ...(values.ip === undefined ? [] : [`--ip=${values.ip}`]),
+        ...(values.profile === undefined ? [] : [`--profile=${values.profile}`]),
+        ...(values.none ? ["--none"] : []),
         ...(values.all ? ["--all"] : []),
         ...(values.clear ? ["--clear"] : []),
         ...(values.force ? ["--force"] : []),
       ];
-      change(path, (before) => document.serialize(plan(document.parse(before))), values, [command, ...args, ...flags]);
+      change(path, (before) => document.serialize(plan(document.parse(before))), values, [command, ...args, ...flags], null, (after) => notInEffect(command, args, values.profile, after));
       return EXIT.ok;
     }
   }

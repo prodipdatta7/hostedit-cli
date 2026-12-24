@@ -74,6 +74,16 @@ assert.deepEqual([noted.status, noted.comment], ["disabled", note]);
 hostedit("note", "one.hostedit.test", "-", "typed", "--elevate");
 assert.equal(JSON.parse(hostedit("list", "one.hostedit.test", "--json"))[0].comment, "- typed");
 
+// Switching profiles changes where a name really goes.
+hostedit("add", "10.11.12.21", "switch.hostedit.test", "--profile", "first", "--elevate");
+hostedit("add", "10.11.12.22", "switch.hostedit.test", "--profile", "second", "--elevate");
+hostedit("use", "first", "--elevate");
+assert.equal(await resolve("switch.hostedit.test"), "10.11.12.21");
+hostedit("use", "second", "--elevate");
+assert.equal(await resolve("switch.hostedit.test"), "10.11.12.22");
+hostedit("use", "--none", "--elevate");
+assert.equal(doctor("switch.hostedit.test").entry, "problem");
+
 const backups = JSON.parse(hostedit("backups", "--json"));
 hostedit("restore", backups.at(-1).name, "--elevate");
 assert.deepEqual(readFileSync(path), original);

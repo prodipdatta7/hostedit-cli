@@ -75,7 +75,7 @@ test("list says what state each entry is in, and stays plain when piped", (t) =>
   const s = sandbox(t, "127.0.0.1 a # note\n1.1.1.1 b\n2.2.2.2 b\n# 10.0.0.1 c\n# just words\n");
   const rows = JSON.parse(s.run("list", "--json").out);
   assert.deepEqual(rows.map((r: { status: string }) => r.status), ["active", "active", "problem", "disabled"]);
-  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", comment: "note" });
+  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", comment: "note", profile: null });
   assert.equal(JSON.parse(s.run("list", "--active", "--json").out).length, 3);
   assert.equal(s.run("list", "note").out, "127.0.0.1  a  # note\n");
   assert.doesNotMatch(s.run("list").out, /[│\x1b]/);
@@ -175,6 +175,51 @@ test("wrong usage is exit code 2 and explains itself", (t) => {
     assert.doesNotMatch(r.err, /\n\s+at /);
   }
   assert.match(s.run("add", "a.test", "1.1.1.1").err, /address goes first/);
+});
+
+test("profiles from end to end", (t) => {
+  const s = sandbox(t, "127.0.0.1 localhost\n127.0.0.1 api.test # mine\n");
+  const json = (...args: string[]) => JSON.parse(s.run(...args, "--json").out);
+  assert.equal(json("profile", "move", "local", "api.test").note, null);
+  const added = s.run("add", "10.0.0.5", "api.test", "-p", "Staging");
+  assert.equal(added.code, 0);
+  assert.match(added.out, /Note: Profile staging is off.*hostedit use staging/);
+  const local = s.read();
+  assert.equal(local, "127.0.0.1 localhost\n# hostedit:profile local\n127.0.0.1 api.test # mine\n# hostedit:end\n# hostedit:profile staging\n# 10.0.0.5 api.test\n# hostedit:end\n");
+  assert.deepEqual(json("profile", "list"), [{ name: "local", status: "on", entries: 1 }, { name: "staging", status: "off", entries: 1 }]);
+
+  assert.equal(s.run("use", "staging", "-n").code, 0);
+  assert.equal(s.read(), local);
+  assert.equal(json("use", "staging").changed, true);
+  const active = json("list", "--active").filter((r: { profile: string | null }) => r.profile);
+  assert.deepEqual(active.map((r: { ip: string; profile: string }) => [r.ip, r.profile]), [["10.0.0.5", "staging"]]);
+  assert.equal(json("profile", "show", "local").length, 1);
+  assert.match(s.run("list").out, /10\.0\.0\.5 +api\.test {2}\[staging\]/);
+
+  assert.match(s.run("note", "api.test", "x").err, /--profile local or --profile staging/);
+  assert.equal(s.run("note", "api.test", "x", "-p", "staging").code, 0);
+  assert.equal(s.run("restore").code, 0);
+  assert.equal(s.run("use", "local").code, 0);
+  assert.equal(s.read(), local);
+  assert.equal(s.run("restore").code, 0);
+  assert.match(s.run("use", "stagin").err, /Did you mean "staging"/);
+  assert.equal(s.run("use", "--none").code, 0);
+  assert.equal(json("list", "--active").length, 1);
+  assert.equal(s.run("profile", "delete", "staging").code, 0);
+  assert.doesNotMatch(s.read(), /staging/);
+
+  for (const args of [["use"], ["use", "a", "--none"], ["use", "a b"], ["profile"], ["profile", "lst"], ["profile", "move", "x"], ["profile", "delete"], ["profile", "delete", "x", "--ip", "1.1.1.1"], ["add", "1.1.1.1", "a", "-p", "bad name"]]) {
+    assert.equal(s.run(...args).code, 2, args.join(" "));
+  }
+});
+
+test("switching profiles can't quietly redirect names the computer relies on", (t) => {
+  const content = "127.0.0.1 localhost\n# hostedit:profile bad\n# 10.0.0.1 localhost.localdomain\n# hostedit:end\n";
+  const s = sandbox(t, content);
+  assert.match(s.run("use", "bad").err, /--force/);
+  assert.equal(s.run("profile", "move", "x", "localhost", "-n").code, 0);
+  assert.equal(s.read(), content);
+  assert.equal(s.run("use", "bad", "--force").code, 0);
 });
 
 test("a mistyped command or option gets a suggestion, and nothing runs", (t) => {

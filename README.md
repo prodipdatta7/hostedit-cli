@@ -143,6 +143,40 @@ A note belongs to its line, so names that share a line share the note.
 `hostedit --help` lists every option and exit code.
 For scripts, add `--json`: [docs/json.md](docs/json.md) describes what you get.
 
+## Switch between sets of entries
+
+A profile is a named set of entries that you switch on and off together. The same name can be in several,
+with a different address in each. Here `api.test` is on this computer in one and on a staging server in the other:
+
+```
+hostedit add 127.0.0.1 api.test --profile local
+hostedit add 10.0.0.5 api.test --profile staging
+
+hostedit use staging                  # staging on, every other profile off
+hostedit use local                    # and back
+hostedit use --none                   # all profiles off
+```
+
+A new profile is off until you `use` it. Entries that are in no profile are never switched.
+
+```
+hostedit profile list                 # which profiles there are, and which is on
+hostedit profile show staging         # what's in one
+hostedit profile move local web.test  # put an entry you already have into a profile
+hostedit profile delete staging       # delete a profile and its entries
+```
+
+`set`, `remove`, `disable`, `enable` and `note` find the entry by themselves. If a name is in more than one place,
+they ask you to add `--profile <name>`, or `--profile none` for the entry that is in no profile.
+
+In the hosts file, a profile is a block between two comments. You can edit it by hand, as long as both stay:
+
+```
+# hostedit:profile staging
+10.0.0.5 api.test
+# hostedit:end
+```
+
 ## Complete commands with Tab
 
 Set it up once, then press Tab to complete commands, options and the names in your hosts file.
@@ -207,6 +241,7 @@ npm run build:standalone   # one program in build/ that needs no Node; building 
 | File | What it holds |
 | --- | --- |
 | `src/document.ts` | Parsing and every edit, as pure functions |
+| `src/profiles.ts` | Profiles, as pure functions |
 | `src/store.ts` | Read, lock, back up, write, verify |
 | `src/platform.ts` | Where the file is, and administrator rights |
 | `src/validate.ts` | Names, addresses, comments |

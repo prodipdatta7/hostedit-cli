@@ -13,7 +13,7 @@ Fields may be added later, so ignore ones you don't know. None is renamed or rem
 | 3 | No permission |
 | 4 | Another program changed the file meanwhile |
 
-## Changes: `add`, `set`, `remove`, `disable`, `enable`, `note`, `restore`
+## Changes: `add`, `set`, `remove`, `disable`, `enable`, `note`, `use`, `profile move`, `profile delete`, `restore`
 
 ```json
 {
@@ -33,7 +33,7 @@ Fields may be added later, so ignore ones you don't know. None is renamed or rem
   It's `null` when `restore` replaces a file too damaged to compare.
 - `backup`: the backup made before the change, or `null` if nothing was written.
 - `restored`: the backup that `restore` put back, and `null` for the other commands.
-- `note`: something worth knowing, such as WSL rebuilding the file, or `null`.
+- `note`: something worth knowing, such as the entry's profile being off, or `null`. It's for people, so don't match on it.
 
 With `--elevate`, macOS and Linux may ask for a password in the terminal.
 
@@ -45,11 +45,13 @@ With `--elevate`, macOS and Linux may ask for a password in the terminal.
 
 `code` is the exit code. The message is for people and may be reworded, so don't match on it. It also goes to standard error.
 
-## `list`, `check` and `backups`
+## `list`, `check`, `backups` and `profile list`
 
 These print a plain list, `[]` when there's nothing.
 
-- `list`: `line`, `status` (`active`, `disabled` or `problem`), `ip`, `hosts`, `pointsTo`, `comment`
+- `list`: `line`, `status` (`active`, `disabled` or `problem`), `ip`, `hosts`, `pointsTo`, `comment`, and `profile`, which is `null` for an entry in none
+- `profile show <name>`: the same as `list`, for one profile
+- `profile list`: `name`, `status` (`on` or `off`), `entries` (how many)
 - `check`: `line`, `message`
 - `backups`, newest first: `name`, `path`, `when`
 

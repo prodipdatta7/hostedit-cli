@@ -1,5 +1,6 @@
 /** Shell completion: the scripts for each shell, and the suggestions they ask hostedit for. */
 import type { Doc } from "./document.ts";
+import { NONE, scan } from "./profiles.ts";
 import { hostProblem } from "./validate.ts";
 
 /**
@@ -120,6 +121,8 @@ export function complete(words: readonly string[], current: string, setup: Setup
   const hosts = (...kinds: string[]): string[] => lines(...kinds).flatMap((l) => l.hosts.filter((h) => hostProblem(h) === null));
 
   if (waiting === "ip") return offer(lines("entry", "disabled").filter((l) => l.hosts.some((h) => rest.length === 0 || rest.includes(h))).map((l) => l.ip));
+  const names = (): string[] => scan(setup.read(file)).profiles.map((p) => p.name);
+  if (waiting === "profile") return offer([...names(), NONE]);
   if (waiting !== undefined) return [];
   if (command === undefined) return offer(typed.startsWith("-") ? ["--help", "--version"] : Object.keys(setup.commands));
   if (!Object.hasOwn(setup.commands, command)) return [];
@@ -135,6 +138,12 @@ export function complete(words: readonly string[], current: string, setup: Setup
       return offer(hosts("entry"));
     case "enable":
       return offer(hosts("disabled"));
+    case "use":
+      return rest.length === 0 ? offer(names()) : [];
+    case "profile":
+      if (rest.length === 0) return offer(["list", "show", "move", "delete"]);
+      if (rest.length === 1) return rest[0] === "list" ? [] : offer(names());
+      return rest[0] === "move" ? offer(hosts("entry", "disabled")) : [];
     case "doctor":
     case "note":
       return rest.length === 0 ? offer(hosts("entry", "disabled")) : [];

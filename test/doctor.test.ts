@@ -20,6 +20,13 @@ test("a disabled, missing or near-miss entry", () => {
   assert.match(near.next!, /add 10\.0\.0\.9 a\.test/);
 });
 
+test("an entry whose profile is off", () => {
+  const off = "# hostedit:profile staging\n# 10.0.0.1 a.test\n# hostedit:end\n";
+  assert.match(ask(off).get("entry").message, /in profile staging, which is off \(line 2\)/);
+  assert.equal(ask(off).get("entry").next, "Turn it on: hostedit use staging");
+  assert.equal(ask(`${off}# 10.0.0.1 a.test\n`).get("entry").next, "Turn it on: hostedit enable a.test");
+});
+
 test("localhost needs no entry where the system knows it", () => {
   assert.equal(ask("", { host: "localhost", resolved: ["::1", "127.0.0.1"] }).get("entry").status, "ok");
   assert.equal(ask("", { host: "localhost", resolved: [] }).get("entry").status, "problem");
