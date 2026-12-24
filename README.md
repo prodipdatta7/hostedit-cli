@@ -219,6 +219,13 @@ This needs `hostedit` on your PATH, which the npm install does for you.
 
 Then open a new terminal.
 
+In PowerShell, Tab goes through the choices one by one. To see them all in a menu, add this line to `$PROFILE` too.
+It changes Tab for every command, not only this one:
+
+```
+Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete
+```
+
 ## Administrator rights
 
 Reading needs none. Changing the real file does, so either use a terminal opened as administrator or add `-e`:
@@ -230,6 +237,9 @@ hostedit add 127.0.0.1 api.test -e
 On Windows this opens the administrator prompt (look for a flashing shield in the taskbar if you don't see it).
 On macOS and Linux it uses `sudo`. The change is shown before you're asked, and the elevated run stops
 if the file is no longer the one you were shown. Set `HOSTEDIT_ELEVATE=1` to make `-e` the default.
+
+Without `-e`, hostedit shows the change and asks whether to run it with administrator rights. Press Enter for yes.
+Scripts are never asked, and neither are you with `HOSTEDIT_ELEVATE=0`.
 
 ## How it protects the file
 

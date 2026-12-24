@@ -7,7 +7,10 @@
 - The suggested command is your own with the fix in it: a mistyped command, option, profile, host or alias, options that
   were missing, or arguments in the wrong order. Your other options stay.
 - An unfinished command, such as `hostedit enable`, shows how it's written and examples with your own entries.
+- At a terminal, a change that needs administrator rights asks "Run it with administrator rights now? [Y/n]", so Enter is
+  enough. Scripts are never asked, and `HOSTEDIT_ELEVATE=0` turns the question off.
 - With `--json`, errors have the commands in `suggestions`.
+- The README shows how to make Tab open a menu of choices in PowerShell.
 
 The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
 macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.

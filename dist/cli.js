@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { getAsset, isSea } from "node:sea";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { complete, script, SHELLS } from "./completion.js";
@@ -51,7 +52,7 @@ An alias or a note means everything on its line, and a note has to match exactly
 Options
   -n, --dry-run        Show the change without making it
   -e, --elevate        Ask for administrator rights if they are needed
-                       (HOSTEDIT_ELEVATE=1 makes this the default)
+                       (HOSTEDIT_ELEVATE=1 always does, and =0 never offers to)
   -c, --note <text>    Note to put after the entry (add, set); --comment works too
       --alias <alias>  Alias to give the entry (add)
       --clear          Take the note or alias off (note, alias)
@@ -327,8 +328,37 @@ function showDiff(rows                           )       {
 
 const WSL_NOTE = "WSL rebuilds this file when it restarts, unless generateHosts=false is set in /etc/wsl.conf.";
 
+/** Asks a yes or no question. Enter means yes, and closing it in any way means no. */
+function confirm(question        )                   {
+  return new Promise((done) => {
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    let answer                = null;
+    rl.on("SIGINT", () => rl.close());
+    rl.on("close", () => {
+      if (answer === null) process.stderr.write("\n");
+      done(answer !== null && /^\s*(y|yes)?\s*$/i.test(answer));
+    });
+    rl.question(question, (typed) => {
+      answer = typed;
+      rl.close();
+    });
+  });
+}
+
+/** Whether a person is there to answer, and administrator rights would be news. */
+function canAsk(values        )          {
+  if (values.json || values.expect !== undefined || process.env["HOSTEDIT_ELEVATE"] === "0" || process.getuid?.() === 0) return false;
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY);
+}
+
+/** Lays an error out for the person at the terminal, or in plain lines for a program. */
+function showError(e           , asJson = false)       {
+  const lines = lay(e, process.stderr.isTTY && !asJson, (style, text) => (process.env["NO_COLOR"] ? text : `\x1b[${CODES[style]}m${text}\x1b[0m`));
+  process.stderr.write(`${lines.join("\n")}\n`);
+}
+
 /** Makes the change, or shows it, and says what happened. */
-function change(path        , plan                            , values        , rerun          , restored                = null, hint                                = () => null)       {
+async function change(path        , plan                            , values        , rerun          , restored                = null, hint                                = () => null)                {
   for (let attempt = 1; ; attempt++) {
     const before = store.read(path);
     if (values.expect !== undefined && store.sha256(before) !== values.expect) throw new ChangedError(path);
@@ -364,8 +394,13 @@ function change(path        , plan                            , values        , 
       if (e instanceof ChangedError && values.expect === undefined && attempt < 5) continue;
       if (!(e instanceof PermissionError)) throw e;
       const elevate = values.elevate || (process.env["HOSTEDIT_ELEVATE"] === "1" && values.expect === undefined);
-      if (!elevate) throw new PermissionError(`${e.message}\nNothing was changed.`, { tries: [{ with: ["-e"] }], tip: platform.permissionHint(), change: summary(rows) });
-      report(`Asking for administrator rights to change ${path}`);
+      if (elevate) report(`Asking for administrator rights to change ${path}`);
+      else {
+        const refused = { tries: [{ with: ["-e"] }], tip: platform.permissionHint() };
+        if (!canAsk(values)) throw new PermissionError(`${e.message}\nNothing was changed.`, { ...refused, change: summary(rows) });
+        showError({ message: e.message, change: summary(rows), suggestions: [] });
+        if (!(await confirm("\nRun it with administrator rights now? [Y/n] "))) throw new PermissionError("Nothing was changed.", refused);
+      }
       platform.runElevated(process.execPath, [...SCRIPT, "--file", path, "--expect", store.sha256(before), ...rerun]);
       if (!store.read(path).equals(after)) throw new CliError(`${path} doesn't hold the expected content. Run "hostedit check" and "hostedit backups".`);
       const saved = store.backups(path)[0]?.name ?? null;
@@ -680,7 +715,7 @@ async function main(argv          )                  {
       const backup = pickBackup(path, args[0]);
       if (values.expect === undefined && !values.json) out(`Restoring ${backup.name}`);
       const bytes = store.read(backup.path);
-      change(path, () => bytes, values, ["restore", backup.name], backup.name);
+      await change(path, () => bytes, values, ["restore", backup.name], backup.name);
       return EXIT.ok;
     }
     // Two of the profile commands only read. The others are changes like any other.
@@ -710,7 +745,7 @@ async function main(argv          )                  {
         ...(values.clear ? ["--clear"] : []),
         ...(values.force ? ["--force"] : []),
       ];
-      change(path, (before) => document.serialize(plan(document.parse(before))), values, [...flags, "--", command, ...args], null, (after) => notInEffect(command, args, values.profile, after));
+      await change(path, (before) => document.serialize(plan(document.parse(before))), values, [...flags, "--", command, ...args], null, (after) => notInEffect(command, args, values.profile, after));
       return EXIT.ok;
     }
   }
@@ -722,9 +757,7 @@ try {
   process.exitCode = e instanceof CliError ? e.code : EXIT.failed;
   const asJson = process.argv.includes("--json");
   const explained = explain(e, process.argv.slice(2));
-  const terminal = process.stderr.isTTY && !asJson;
-  const lines = lay(explained, terminal, (style, text) => (process.env["NO_COLOR"] ? text : `\x1b[${CODES[style]}m${text}\x1b[0m`));
-  process.stderr.write(`${lines.join("\n")}\n`);
+  showError(explained, asJson);
   if (asJson) json({ ok: false, code: process.exitCode, message: explained.message, suggestions: explained.suggestions });
 }
 // A name lookup that never answers would otherwise keep the program open.

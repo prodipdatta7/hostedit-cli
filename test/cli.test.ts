@@ -433,6 +433,34 @@ test("without the rights it says how to get them", { skip: process.platform === 
   assert.deepEqual(s.others(), []);
 });
 
+// Only Linux has a `script` that takes the command this way. It gives hostedit a real terminal.
+test("at a terminal it offers to use administrator rights, and no means no", { skip: process.platform !== "linux" || process.getuid?.() === 0 }, async (t) => {
+  const s = sandbox(t);
+  fs.chmodSync(s.file, 0o444);
+  const command = [PROGRAM, ...SCRIPT, "add", "1.1.1.1", "a", "--file", s.file].map((w) => `'${w}'`).join(" ");
+  /** Types the answer once the question is there. Sooner, Ctrl+C would reach a program that hasn't started yet. */
+  const ask = (input: string, extra = "") =>
+    new Promise<{ code: number | null; out: string }>((done) => {
+      const p = spawn("script", ["-qec", command + extra, "/dev/null"], { env: { ...s.env, NO_COLOR: "1" } });
+      let out = "";
+      p.stdout.on("data", (chunk) => {
+        const before = out.includes("[Y/n]");
+        out += chunk;
+        if (!before && out.includes("[Y/n]")) p.stdin.write(input);
+      });
+      p.on("close", (code) => done({ code, out }));
+    });
+  for (const answer of ["n\n", "what\n", "\x03", "\x04"]) {
+    const r = await ask(answer);
+    assert.match(r.out, /The change you asked for\r?\n +\+ 1\.1\.1\.1 a/);
+    assert.match(r.out, /administrator rights now\? \[Y\/n\]/);
+    assert.match(r.out, /Nothing was changed\.[^]*Try this\r?\n +hostedit add 1\.1\.1\.1 a -e/);
+    assert.equal(r.code, 3, JSON.stringify(answer));
+  }
+  assert.doesNotMatch((await ask("", " --json")).out, /\[Y\/n\]/);
+  assert.deepEqual(s.others(), []);
+});
+
 test("a read-only file on Windows is reported as such", { skip: process.platform !== "win32" }, (t) => {
   const s = sandbox(t);
   fs.chmodSync(s.file, 0o444);

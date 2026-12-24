@@ -74,6 +74,16 @@ assert.deepEqual([noted.status, noted.comment], ["disabled", note]);
 hostedit("note", "one.hostedit.test", "-", "typed", "--elevate");
 assert.equal(JSON.parse(hostedit("list", "one.hostedit.test", "--json"))[0].comment, "- typed");
 
+// Just pressing Enter at the question is enough to get the change made.
+if (process.platform === "linux") {
+  const command = [program, ...script, "add", "10.11.12.41", "asked.hostedit.test"].map((w) => `'${w}'`).join(" ");
+  const asked = spawnSync("script", ["-qec", command, "/dev/null"], { encoding: "utf8", input: "\n" });
+  console.log(asked.stdout);
+  assert.match(asked.stdout, /administrator rights now\?/);
+  assert.equal(asked.status, 0);
+  assert.equal(await resolve("asked.hostedit.test"), "10.11.12.41");
+}
+
 // Aliases and notes, some with awkward characters, survive the way through the administrator prompt.
 hostedit("add", "10.11.12.31", "alias.hostedit.test", "--alias", "short", "--elevate");
 hostedit("set", "10.11.12.32", "short", "--note", `it's a "note" & more`, "--elevate");
