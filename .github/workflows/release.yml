@@ -6,6 +6,8 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
+  # The workflows this one calls ask for it, and can't have more than they're given here.
+  actions: read
 jobs:
   version:
     runs-on: ubuntu-latest
