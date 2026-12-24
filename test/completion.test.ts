@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { complete, script } from "../src/completion.ts";
+import { complete, NAMES, script } from "../src/completion.ts";
 import { parse } from "../src/document.ts";
 
 const HOSTS = "127.0.0.1 localhost shop.test\n10.0.0.1 api.test\n::1 api.test\n# 10.0.0.2 old.test\n";
@@ -63,6 +63,12 @@ test("a name that could be code to a shell is never offered", () => {
   assert.deepEqual(ask(["remove"], "", "1.1.1.1 $(id) `id` a;b ok.test 'x &y\n"), ["ok.test"]);
 });
 
+test("every name in package.json gets completion", () => {
+  const { bin } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.deepEqual(Object.keys(bin), NAMES);
+  assert.equal(new Set(Object.values(bin)).size, 1);
+});
+
 test("a block list doesn't flood the terminal", () => {
   assert.equal(ask(["remove"], "", Array.from({ length: 2000 }, (_, i) => `0.0.0.0 h${i}.test\n`).join("")).length, 500);
 });
@@ -92,6 +98,8 @@ function shell(t: TestContext, name: string, command: string, args: string[], co
 }
 
 const EXPECTED = ["remove restore", "api.test", "localhost shop.test api.test", "powershell"];
+/** What each shell gives for "hed re" and "hst re". */
+const SHORT = ["remove restore", "remove restore"];
 
 // Windows has a "bash" that starts WSL, which can't see this copy.
 test("bash", { skip: process.platform === "win32" }, (t) => {
@@ -104,15 +112,21 @@ try "hostedit remove -f HOSTS a"
 try "hostedit remove -f HOSTS "
 try "hostedit completion p"
 try "hostedit add -f HOSTS ::"
+hed() { hostedit "$@"; }
+hst() { hostedit "$@"; }
+for name in hed hst; do
+  COMP_LINE="$name re"; COMP_POINT=\${#COMP_LINE}; COMPREPLY=()
+  $(complete -p $name | sed -E 's/.*-F ([^ ]+).*/\\1/') $name; echo "\${COMPREPLY[*]}"
+done
 `);
   // bash already has the "::", so it's given only what follows.
-  if (seen) assert.deepEqual(seen, [...EXPECTED, "1"]);
+  if (seen) assert.deepEqual(seen, [...EXPECTED, "1", ...SHORT]);
 });
 
 test("zsh", (t) => {
   const seen = shell(t, "zsh", "zsh", ["-f"], (setup) => `
 hostedit() { "${NODE}" "${CLI}" "$@" }
-compdef() { }
+compdef() { shift; registered=($@) }
 compadd() { shift; echo "$*" }
 _files() { echo files }
 . "${setup}"
@@ -122,19 +136,24 @@ try hostedit remove -f HOSTS a
 try hostedit remove -f HOSTS ""
 try hostedit completion p
 try hostedit remove -f ""
+hed() { hostedit "$@" }
+hst() { hostedit "$@" }
+for name in \${registered[2,-1]}; do try $name re; done
 `);
-  if (seen) assert.deepEqual(seen, [...EXPECTED, "files"]);
+  if (seen) assert.deepEqual(seen, [...EXPECTED, "files", ...SHORT]);
 });
 
 test("fish", (t) => {
   const seen = shell(t, "fish", "fish", ["--no-config"], (setup) => `
 function hostedit; "${NODE}" "${CLI}" $argv; end
+function hed; hostedit $argv; end
+function hst; hostedit $argv; end
 source "${setup}"
-for line in "hostedit re" "hostedit remove -f HOSTS a" "hostedit remove -f HOSTS " "hostedit completion p"
+for line in "hostedit re" "hostedit remove -f HOSTS a" "hostedit remove -f HOSTS " "hostedit completion p" "hed re" "hst re"
   echo (complete -C $line | sort)
 end
 `);
-  if (seen) assert.deepEqual(seen, EXPECTED.map((l) => l.split(" ").sort().join(" ")));
+  if (seen) assert.deepEqual(seen, [...EXPECTED, ...SHORT].map((l) => l.split(" ").sort().join(" ")));
 });
 
 for (const command of ["pwsh", "powershell"]) {
@@ -142,10 +161,12 @@ for (const command of ["pwsh", "powershell"]) {
     const seen = shell(t, "powershell", command, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"], (setup) => `
 function hostedit { & "${NODE}" "${CLI}" @args }
 Get-Content -Raw "${setup}" | Invoke-Expression
-foreach ($line in "hostedit re", "hostedit remove -f HOSTS a", "hostedit remove -f HOSTS ", "hostedit completion p") {
+function hed { hostedit @args }
+function hst { hostedit @args }
+foreach ($line in "hostedit re", "hostedit remove -f HOSTS a", "hostedit remove -f HOSTS ", "hostedit completion p", "hed re", "hst re") {
   "$([System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null).CompletionMatches.CompletionText)"
 }
 `);
-    if (seen) assert.deepEqual(seen, EXPECTED);
+    if (seen) assert.deepEqual(seen, [...EXPECTED, ...SHORT]);
   });
 }

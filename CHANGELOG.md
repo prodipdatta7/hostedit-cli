@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+- `hed` and `hst` are shorter names for `hostedit`, which keeps working. Both downloads have them, and Tab completion covers them.
+- To complete the short names too, set completion up again in fish, as its file moved to `~/.config/fish/conf.d`.
+  Delete the old `~/.config/fish/completions/hostedit.fish`. Other shells need only a new terminal.
+
+The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
+macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.
+
 ## 0.6.0
 
 - Aliases: `hostedit alias api.example.test api` gives an entry a short name of its own, and `add` takes `--alias`.

@@ -1,6 +1,6 @@
 {
   "name": "hostedit",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Edit the operating system's hosts file safely from the command line",
   "license": "MIT",
   "repository": {
@@ -10,7 +10,9 @@
   "private": true,
   "type": "module",
   "bin": {
-    "hostedit": "dist/cli.js"
+    "hostedit": "dist/cli.js",
+    "hed": "dist/cli.js",
+    "hst": "dist/cli.js"
   },
   "files": [
     "dist",

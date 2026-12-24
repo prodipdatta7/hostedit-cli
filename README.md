@@ -3,6 +3,8 @@
 Edit this computer's hosts file from the command line, with a preview, a backup and an undo.
 Works on Windows, macOS and Linux. It has no runtime dependencies.
 
+**Too long to type?** `hed` and `hst` are the same command: `hed list` does what `hostedit list` does.
+
 ## Install
 
 **With Node.js** 22.13 or newer. This installs the latest release, and the same command updates it later:
@@ -31,7 +33,7 @@ curl -L https://github.com/prodipdatta7/hostedit-cli/releases/latest/download/ho
 ./hostedit --version
 ```
 
-Then type `.\hostedit.exe` or `./hostedit` wherever this page says `hostedit`.
+Then type `.\hostedit.exe` or `./hostedit` wherever this page says `hostedit`. `.\hed` or `./hed` works too.
 
 ## First try
 
@@ -94,7 +96,9 @@ its backups, the `hosts.hostedit-...bak` files in the folder that `hostedit path
 
 ### If something goes wrong
 
-- **"running scripts is disabled on this system"** in PowerShell: type `hostedit.cmd` instead of `hostedit`.
+- **"EEXIST: file already exists"** when installing with npm: another npm package already has a command called `hed`
+  or `hst`, and npm changed nothing. Uninstall that package, or use the program that needs no Node.js.
+- **"running scripts is disabled on this system"** in PowerShell: type `hostedit.cmd` instead of `hostedit`, or `hed.cmd` instead of `hed`.
 - **"libatomic.so.1: cannot open shared object file"** on Linux: the program needs one small system library.
   On Ubuntu or Debian, run `sudo apt install libatomic1`.
 - **A name doesn't go where you expect**: `hostedit doctor api.test` looks for the reason.
@@ -210,7 +214,7 @@ This needs `hostedit` on your PATH, which the npm install does for you.
 | PowerShell | Run `notepad $PROFILE` and add `hostedit completion powershell \| Out-String \| Invoke-Expression` |
 | bash | Add `eval "$(hostedit completion bash)"` to `~/.bashrc` |
 | zsh | Add `eval "$(hostedit completion zsh)"` to `~/.zshrc`, after `compinit` |
-| fish | Run `hostedit completion fish > ~/.config/fish/completions/hostedit.fish` |
+| fish | Run `hostedit completion fish > ~/.config/fish/conf.d/hostedit.fish` |
 
 Then open a new terminal.
 

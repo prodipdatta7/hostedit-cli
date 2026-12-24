@@ -39,7 +39,7 @@ jobs:
       - name: Check that the packed file installs and runs
         run: |
           npm install -g ./hostedit.tgz
-          test "v$(hostedit --version)" = "$GITHUB_REF_NAME"
+          for name in hostedit hed hst; do test "v$($name --version)" = "$GITHUB_REF_NAME"; done
           hostedit list
       - uses: actions/download-artifact@v8
         with:

@@ -19,6 +19,7 @@ import { table,                                    } from "./table.js";
 import { canonicalIp, destination, hostProblem, isLoopback, requireComment, requireHost, requireIp, sameIp } from "./validate.js";
 
 const HELP = `hostedit: edit this computer's hosts file safely
+"hed" and "hst" are shorter names for the same command.
 
 Usage
   hostedit list [text]               Show the entries, or those containing text

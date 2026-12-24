@@ -19,6 +19,7 @@ import { table, type Cell, type Column, type Paint } from "./table.ts";
 import { canonicalIp, destination, hostProblem, isLoopback, requireComment, requireHost, requireIp, sameIp } from "./validate.ts";
 
 const HELP = `hostedit: edit this computer's hosts file safely
+"hed" and "hst" are shorter names for the same command.
 
 Usage
   hostedit list [text]               Show the entries, or those containing text

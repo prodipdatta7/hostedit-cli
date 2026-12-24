@@ -57,7 +57,10 @@ jobs:
           mkdir unpacked
           if [ "$RUNNER_OS" = Windows ]; then pwsh -NoProfile -Command 'Expand-Archive build/hostedit-*.zip unpacked'; else tar -xzf build/hostedit-*.tar.gz -C unpacked; fi
           ls -l unpacked
-          test "$(unpacked/hostedit --version | tr -d '\r')" = "$(node -p "require('./package.json').version")"
+          suffix=$([ "$RUNNER_OS" = Windows ] && echo .cmd || true)
+          for program in hostedit hed$suffix hst$suffix; do
+            test "$(unpacked/$program --version | tr -d '\r')" = "$(node -p "require('./package.json').version")"
+          done
       - name: Hand it to the release
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v7

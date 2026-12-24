@@ -3,6 +3,9 @@ import { aliasOf, type Doc } from "./document.ts";
 import { NONE, scan } from "./profiles.ts";
 import { hostProblem } from "./validate.ts";
 
+/** What the program can be called by, as in package.json. */
+export const NAMES = ["hostedit", "hed", "hst"];
+
 /**
  * Every script runs `hostedit __complete <earlier words> .<current word>` and
  * offers the lines it prints. The dot keeps the last word from being empty,
@@ -29,7 +32,7 @@ const SCRIPTS: Record<string, string[]> = {
     '  keep="${cur%"${cur##*:}"}"',
     '  if [ -n "$keep" ]; then COMPREPLY=("${COMPREPLY[@]#"$keep"}"); fi',
     "}",
-    "complete -o default -F _hostedit hostedit",
+    `complete -o default -F _hostedit ${NAMES.join(" ")}`,
   ],
   zsh: [
     "# hostedit completion for zsh. Add this line to ~/.zshrc, after compinit:",
@@ -39,24 +42,23 @@ const SCRIPTS: Record<string, string[]> = {
     '  found=(${(f)"$("${words[1]}" __complete "${(@)words[2,CURRENT-1]}" ".${words[CURRENT]}" 2>/dev/null)"})',
     "  if (( ${#found} )); then compadd -- $found; else _files; fi",
     "}",
-    "compdef _hostedit hostedit",
+    `compdef _hostedit ${NAMES.join(" ")}`,
   ],
   fish: [
     "# hostedit completion for fish. Save it once:",
-    "#   hostedit completion fish > ~/.config/fish/completions/hostedit.fish",
+    "#   hostedit completion fish > ~/.config/fish/conf.d/hostedit.fish",
     "function __hostedit_complete",
     "  set -l words (commandline -opc)",
     "  set -l program $words[1]",
     "  set -e words[1]",
     '  $program __complete $words "."(commandline -ct) 2>/dev/null',
     "end",
-    "complete -c hostedit -f -a '(__hostedit_complete)'",
-    "complete -c hostedit -s f -l file -r -F",
+    ...NAMES.flatMap((name) => [`complete -c ${name} -f -a '(__hostedit_complete)'`, `complete -c ${name} -s f -l file -r -F`]),
   ],
   powershell: [
     "# hostedit completion for PowerShell. Add this line to the file that $PROFILE names:",
     "#   hostedit completion powershell | Out-String | Invoke-Expression",
-    "Register-ArgumentCompleter -Native -CommandName hostedit -ScriptBlock {",
+    `Register-ArgumentCompleter -Native -CommandName ${NAMES.join(", ")} -ScriptBlock {`,
     "  param($current, $ast, $position)",
     "  $words = @($ast.CommandElements | Select-Object -Skip 1 | Where-Object { $_.Extent.EndOffset -lt $position } | ForEach-Object {",
     "    if ($_ -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $_.Value } else { $_.Extent.Text }",
