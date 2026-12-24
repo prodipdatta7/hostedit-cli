@@ -1,6 +1,6 @@
 /** Shell completion: the scripts for each shell, and the suggestions they ask hostedit for. */
 import { aliasOf, type Doc } from "./document.ts";
-import { NONE, scan } from "./profiles.ts";
+import { NONE, owners, scan } from "./profiles.ts";
 import { hostProblem } from "./validate.ts";
 
 /** What the program can be called by, as in package.json. */
@@ -141,8 +141,13 @@ export function complete(words: readonly string[], current: string, setup: Setup
       return offer(flags.has("--all") || flags.has("-a") ? entries("entry", "disabled") : entries("entry"));
     case "disable":
       return offer(entries("entry"));
-    case "enable":
-      return offer(entries("disabled"));
+    case "enable": {
+      // One in a profile that's off comes back with "use", not with this.
+      const doc = setup.read(file);
+      const owner = owners(doc);
+      const ready = doc.lines.filter((l, i) => l.kind === "disabled" && (!owner[i] || owner[i].on));
+      return offer(ready.flatMap((l) => [aliasOf(l) ?? [], l.hosts.filter((h) => hostProblem(h) === null)].flat()));
+    }
     case "use":
       return rest.length === 0 ? offer(names()) : [];
     case "profile":

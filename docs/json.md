@@ -40,10 +40,11 @@ With `--elevate`, macOS and Linux may ask for a password in the terminal.
 ## Errors
 
 ```json
-{ "ok": false, "code": 1, "message": "nope.test isn't in the hosts file." }
+{ "ok": false, "code": 1, "message": "api.tset isn't in the hosts file.", "suggestions": ["hostedit disable api.test --json"] }
 ```
 
-`code` is the exit code. The message is for people and may be reworded, so don't match on it. It also goes to standard error.
+`code` is the exit code. `suggestions` has commands that may be what was meant, and is often empty. Don't run them without
+asking a person: they're guesses. The message is for people and may be reworded, so don't match on it. It also goes to standard error.
 
 ## `list`, `check`, `backups` and `profile list`
 

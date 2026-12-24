@@ -3,6 +3,7 @@ import { test } from "node:test";
 import * as d from "../src/document.ts";
 import * as e from "../src/entries.ts";
 import * as p from "../src/profiles.ts";
+import { says } from "./says.ts";
 
 const parse = (s: string) => d.parse(Buffer.from(s));
 const text = (doc: d.Doc) => d.serialize(doc).toString("utf8");
@@ -58,7 +59,7 @@ test("an alias means its whole line, and only that", () => {
   assert.equal(e.remove(off, 1, "x", true).lines.length, 2);
   const grouped = parse("# hostedit:profile s\n# 1.1.1.1 a # @x\n# hostedit:end\n");
   assert.equal(e.remove(grouped, 1, "x").lines.length, 2);
-  assert.throws(() => e.enable(grouped, 1), /hostedit use s/);
+  assert.throws(() => e.enable(grouped, 1), says(/\| use s/));
   assert.equal(text(p.move(parse("1.1.1.1 a b # @x n\n2.2.2.2 c\n"), "new", 0)), "2.2.2.2 c\n# hostedit:profile new\n1.1.1.1 a b # @x n\n# hostedit:end\n");
 });
 
@@ -68,15 +69,15 @@ test("an alias is refused when it's taken, a host or not a valid one", () => {
   assert.throws(() => e.setAlias(doc, 1, "c"), /a host in the file already \(line 3\)/);
   assert.equal(e.setAlias(doc, 0, "x"), doc);
   assert.equal(text(e.setAlias(doc, 0, "y")), "1.1.1.1 a # @y\n2.2.2.2 b\n# 3.3.3.3 c\n");
-  assert.throws(() => e.refuseAlias(doc, "9.9.9.9", "x"), /set 9\.9\.9\.9 x/);
+  assert.throws(() => e.refuseAlias(doc, "9.9.9.9", "x"), says(/\| set 9\.9\.9\.9 x/));
   for (const bad of ["", "a.b", "a b", "-a", "é", "a".repeat(41)]) assert.throws(() => e.requireAlias(bad), /can't be an alias/);
   assert.equal(e.requireAlias("@Riqs"), "riqs");
 });
 
 test("giving an alias asks which entry when a host has several", () => {
   const doc = parse("1.1.1.1 a\n::1 a\n# hostedit:profile s\n# 2.2.2.2 a\n# hostedit:end\n");
-  assert.throws(() => e.one(doc, "a", {}), /--profile none or --profile s/);
-  assert.throws(() => e.one(doc, "a", { profile: "none" }), /--ip 1\.1\.1\.1 or --ip ::1/);
+  assert.throws(() => e.one(doc, "a", {}), says(/\| --profile none \| --profile s/));
+  assert.throws(() => e.one(doc, "a", { profile: "none" }), says(/\| --ip 1\.1\.1\.1 \| --ip ::1/));
   assert.equal(e.one(doc, "a", { profile: "none", ip: "::1" }), 1);
   assert.equal(e.one(doc, "a", { profile: "s" }), 3);
   assert.equal(e.one(parse("# 1.1.1.1 a\n1.1.1.1 a\n"), "a", {}), 1);

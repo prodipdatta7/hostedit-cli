@@ -6,18 +6,34 @@ export const EXIT = {
   changed: 4,
 }         ;
 
+/** A command that may be what the person wants: another one, or theirs with something added or one word replaced. */
+
+
+
+
+
+
+
+
+
+
+
+
+
 /** An error whose message is meant for the person at the terminal. */
 export class CliError extends Error {
            code        ;
-  constructor(message        , code         = EXIT.failed) {
+           help      ;
+  constructor(message        , code         = EXIT.failed, help       = {}) {
     super(message);
     this.code = code;
+    this.help = help;
   }
 }
 
 export class PermissionError extends CliError {
-  constructor(message        ) {
-    super(message, EXIT.permission);
+  constructor(message        , help       = {}) {
+    super(message, EXIT.permission, help);
   }
 }
 

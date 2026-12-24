@@ -196,13 +196,13 @@ test("profiles from end to end", (t) => {
   assert.equal(json("profile", "show", "local").length, 1);
   assert.match(s.run("list").out, /10\.0\.0\.5 +api\.test {2}\[staging\]/);
 
-  assert.match(s.run("note", "api.test", "x").err, /--profile local or --profile staging/);
+  assert.match(s.run("note", "api.test", "x").err, /Try: hostedit note api\.test x --profile local .*\nTry: hostedit note api\.test x --profile staging /);
   assert.equal(s.run("note", "api.test", "x", "-p", "staging").code, 0);
   assert.equal(s.run("restore").code, 0);
   assert.equal(s.run("use", "local").code, 0);
   assert.equal(s.read(), local);
   assert.equal(s.run("restore").code, 0);
-  assert.match(s.run("use", "stagin").err, /Did you mean "staging"/);
+  assert.match(s.run("use", "stagin").err, /Try: hostedit use staging /);
   assert.equal(s.run("use", "--none").code, 0);
   assert.equal(json("list", "--active").length, 1);
   assert.equal(s.run("profile", "delete", "staging").code, 0);
@@ -273,10 +273,57 @@ test("switching profiles can't quietly redirect names the computer relies on", (
 
 test("a mistyped command or option gets a suggestion, and nothing runs", (t) => {
   const s = sandbox(t);
-  assert.match(s.run("ad", "1.1.1.1", "a").err, /no command "ad"\. Did you mean "add"\?/);
-  assert.match(s.run("list", "--jsno").err, /'--jsno'\. Did you mean "--json"\?/);
-  assert.doesNotMatch(s.run("frobnicate").err, /Did you mean/);
+  assert.match(s.run("ad", "1.1.1.1", "a").err, /no command "ad"\.\nTry: hostedit add 1\.1\.1\.1 a /);
+  assert.match(s.run("list", "--jsno").err, /'--jsno'\.\nTry: hostedit list --json /);
+  assert.match(s.run("frobnicate").err, /hostedit --help/);
+  assert.doesNotMatch(s.run("frobnicate").err, /Try:/);
   assert.equal(s.read(), "127.0.0.1 localhost\n");
+});
+
+test("every command that an error suggests works", (t) => {
+  const content = "127.0.0.1 localhost\n1.1.1.1 api.test # @api shop\n# 2.2.2.2 off.test # shop\n# hostedit:profile staging\n# 3.3.3.3 api.test\n# 3.3.3.3 only.test\n# hostedit:end\n";
+  const cases: [string[], number][] = [
+    [["enabel", "off.test"], 1],
+    [["enable", "of.test"], 1],
+    [["disable", "ap"], 1],
+    [["disable", "shop"], 2],
+    [["note", "api.test", "it's new & shiny"], 2],
+    [["set", "api", "9.9.9.9"], 1],
+    [["add", "9.9.9.9", "api.test", "-c", "why not"], 1],
+    [["add", "9.9.9.9", "api"], 1],
+    [["alias", "short", "off.test"], 1],
+    [["remove", "off.test"], 1],
+    [["enable", "only.test"], 1],
+    [["profile", "shw", "staging"], 1],
+    [["use", "stagng"], 1],
+    [["enable", "off.test", "--forse"], 0],
+    [["disable", "api", "--dry-rn"], 1],
+    [["note", "api", ""], 1],
+    // Left unfinished, so these are examples.
+    [["enable"], 1],
+    [["use"], 1],
+    [["add"], 1],
+    [["set", "9.9.9.9"], 1],
+    [["note", "api"], 1],
+    [["alias", "off.test"], 1],
+  ];
+  for (const [args, count] of cases) {
+    // api.test clashes with the profile, which "use" rightly refuses, so that's left out where it's suggested.
+    const file = args[0] === "use" || args[1] === "only.test" ? content.replace("# 3.3.3.3 api.test\n", "") : content;
+    const s = sandbox(t, file);
+    const failed = s.run(...args, "--json");
+    assert.notEqual(failed.code, 0, args.join(" "));
+    assert.equal(s.read(), file);
+    const { suggestions } = JSON.parse(failed.out);
+    assert.equal(suggestions.length, count, `${args.join(" ")}: ${suggestions.join(" | ")}`);
+    for (const line of suggestions) {
+      fs.writeFileSync(s.file, file);
+      const words = [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m: RegExpMatchArray) => m[1] ?? m[2] ?? m[3]!);
+      const r = spawnSync(PROGRAM, [...SCRIPT, ...words.slice(1)], { encoding: "utf8", env: s.env });
+      // Adding a host that is there already is fine too.
+      assert.equal(r.status, args[0] === "add" && args.length === 1 ? 1 : 0, `${line}\n${r.stderr}`);
+    }
+  }
 });
 
 test("--json reports changes, dry runs and errors", (t) => {
@@ -300,9 +347,10 @@ test("--json reports changes, dry runs and errors", (t) => {
   // Errors: the exit code is in the output as well, and people still get the message.
   for (const [args, code] of [[["remove", "nope.test"], 1], [["ad"], 2], [["add", "x", "--nope"], 2], [["add", "1.1.1.1", "b", "--expect", "0"], 4]] as const) {
     const r = s.run(...args, "--json");
-    const { message, ...rest } = JSON.parse(r.out);
+    const { message, suggestions, ...rest } = JSON.parse(r.out);
     assert.deepEqual({ status: r.code, ...rest }, { status: code, ok: false, code });
-    assert.equal(r.err, `hostedit: ${message}\n`);
+    assert.ok(Array.isArray(suggestions));
+    assert.ok(r.err.startsWith(`hostedit: ${message}\n`), r.err);
   }
 });
 
@@ -381,7 +429,7 @@ test("without the rights it says how to get them", { skip: process.platform === 
   fs.chmodSync(s.file, 0o444);
   const r = s.run("add", "1.1.1.1", "a");
   assert.equal(r.code, 3);
-  assert.match(r.err, /--elevate/);
+  assert.match(r.err, /Nothing was changed\.\nTry: hostedit add 1\.1\.1\.1 a -e --file /);
   assert.deepEqual(s.others(), []);
 });
 

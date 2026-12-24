@@ -41,9 +41,9 @@ export function assertNotReadOnly(path: string, platform: NodeJS.Platform = proc
 
 export function permissionHint(platform: NodeJS.Platform = process.platform): string {
   return platform === "win32"
-    ? "Add --elevate to get the Windows administrator prompt, or use a terminal opened as administrator.\n" +
-        "If it already is one, security software may be guarding the file."
-    : "Add --elevate to run it through sudo.";
+    ? "-e opens the Windows administrator prompt. Set HOSTEDIT_ELEVATE=1 to always do that.\n" +
+        "If this terminal has administrator rights already, security software may be guarding the file."
+    : "-e runs it through sudo. Set HOSTEDIT_ELEVATE=1 to always do that.";
 }
 
 /** Quotes one argument the way Windows programs split their command line. */

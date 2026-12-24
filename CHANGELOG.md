@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0
+
+- Errors are laid out in layers: what went wrong, the change you asked for, and the command to run instead.
+  For example, `hostedit enable api.test` without the rights for it now shows `hostedit enable api.test -e`, ready to paste.
+- The suggested command is your own with the fix in it: a mistyped command, option, profile, host or alias, options that
+  were missing, or arguments in the wrong order. Your other options stay.
+- An unfinished command, such as `hostedit enable`, shows how it's written and examples with your own entries.
+- With `--json`, errors have the commands in `suggestions`.
+
+The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
+macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.
+
 ## 0.7.0
 
 - `hed` and `hst` are shorter names for `hostedit`, which keeps working. Both downloads have them, and Tab completion covers them.

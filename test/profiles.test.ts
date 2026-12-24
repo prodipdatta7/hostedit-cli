@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as d from "../src/document.ts";
 import * as p from "../src/profiles.ts";
+import { says } from "./says.ts";
 
 const parse = (s: string) => d.parse(Buffer.from(s));
 const text = (doc: d.Doc) => d.serialize(doc).toString("utf8");
@@ -26,12 +27,12 @@ test("use turns on what was disabled by hand, and only in that profile", () => {
 });
 
 test("use refuses a clash, an empty or unknown profile, and an entry it couldn't bring back", () => {
-  assert.throws(() => p.use(parse(`3.3.3.3 API.test\n${TWO}`), "staging"), /10\.0\.0\.5 in profile staging, but to 3\.3\.3\.3 outside it.*--profile none/);
+  assert.throws(() => p.use(parse(`3.3.3.3 API.test\n${TWO}`), "staging"), says(/10\.0\.0\.5 in profile staging, but to 3\.3\.3\.3 outside it.*\| disable api\.test --profile none/));
   // The same address twice is untidy, not a clash, and IPv6 is a separate answer.
   assert.ok(p.use(parse(`10.0.0.5 api.test\n::1 web.test\n${TWO}`), "staging"));
   assert.throws(() => p.use(parse(block("a", "# 1.1.1.1 x", "# 2.2.2.2 x")), "a"), /in the same profile/);
   assert.throws(() => p.use(parse(block("a")), "a"), /is empty/);
-  assert.throws(() => p.use(parse(TWO), "stagign"), /Did you mean "staging"/);
+  assert.throws(() => p.use(parse(TWO), "stagign"), says(/\| stagign staging/));
   assert.throws(() => p.use(parse(TWO), "zzz"), /There is: local, staging/);
   assert.throws(() => p.use(parse(block("a", "1.1.1.1 bad/name") + block("b", "# 1.1.1.1 x")), "b"), /can't be switched off: 1\.1\.1\.1 bad\/name/);
 });
@@ -62,7 +63,7 @@ test("add makes a profile that's off, and follows one that's on", () => {
   const made = p.add(p.add(parse("1.1.1.1 q\r\n2.2.2.2 r"), "new", "10.0.0.1", "a", "n"), "new", "10.0.0.1", "b", "");
   assert.equal(text(made), "1.1.1.1 q\r\n2.2.2.2 r\r\n# hostedit:profile new\r\n# 10.0.0.1 a # n\r\n# 10.0.0.1 b\r\n# hostedit:end\r\n");
   assert.match(text(p.add(parse(TWO), "local", "127.0.0.1", "new.test", "")), /web\.test\n127\.0\.0\.1 new\.test\n# hostedit:end/);
-  assert.throws(() => p.add(parse(TWO), "staging", "10.0.0.6", "api.test", ""), /already points to 10\.0\.0\.5.*set 10\.0\.0\.6 api\.test --profile staging/);
+  assert.throws(() => p.add(parse(TWO), "staging", "10.0.0.6", "api.test", ""), says(/already points to 10\.0\.0\.5.*\| set 10\.0\.0\.6 api\.test --profile staging/));
   assert.equal(text(p.add(parse(TWO), "staging", "10.0.0.5", "api.test", "")), TWO);
   assert.match(text(p.add(parse(TWO), "staging", "10.0.0.5", "api.test", "why")), /^# 10\.0\.0\.5 api\.test # why$/m);
   assert.throws(() => p.add(parse(TWO), "local", "9.9.9.9", "other.test", ""), /1\.1\.1\.1 outside it/);
@@ -86,8 +87,8 @@ test("edits go where the name is, and ask when that isn't clear", () => {
   const note = (s: string, host: string, profile?: string) => text(p.edit(parse(s), { host }, { profile }, (part) => d.note(part, { host }, "N")));
   assert.match(note(TWO, "other.test"), /^1\.1\.1\.1 other\.test # N$/m);
   assert.match(note(TWO, "db.test"), /^# 10\.0\.0\.5 web\.test db\.test # N$/m);
-  assert.throws(() => note(TWO, "api.test"), /--profile local or --profile staging/);
-  assert.throws(() => note(`10.0.0.5 api.test\n${block("s", "# 10.0.0.5 api.test")}`, "api.test"), /no profile and profile s.*--profile none or --profile s/);
+  assert.throws(() => note(TWO, "api.test"), says(/\| --profile local \| --profile staging/));
+  assert.throws(() => note(`10.0.0.5 api.test\n${block("s", "# 10.0.0.5 api.test")}`, "api.test"), says(/no profile and profile s.*\| --profile none \| --profile s/));
   assert.match(note(TWO, "api.test", "staging"), /^# 10\.0\.0\.5 api\.test # N$/m);
   assert.throws(() => note(TWO, "other.test", "local"), /isn't in profile local/);
   const s = `1.1.1.1 a\n${block("x", "# 2.2.2.2 a")}`;

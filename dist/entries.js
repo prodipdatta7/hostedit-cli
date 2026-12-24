@@ -67,14 +67,17 @@ export function pick(doc     , word        , where        = {})                {
   if (!found) {
     if (!hostProblem(word)) return null;
     if (!/\s/.test(word.trim())) requireHost(word);
-    throw new CliError(`No entry has the host, alias or note "${word}".`);
+    throw new CliError(`No entry has the host, alias or note "${word}".`, EXIT.failed, { missing: word });
   }
   if (found.by === "host") return null;
   const lines = found.lines.filter(inPlace(doc, where));
   if (lines.length === 1) return lines[0] ;
   if (lines.length === 0) throw new CliError(`The entry with the ${found.by} "${word}" is somewhere else:${described(doc, found.lines)}`);
-  if (found.by === "alias") throw new CliError(`${lines.length} entries have the alias "${word}", and it has to be unique:${described(doc, lines)}\nGive one of them another: hostedit alias <host> <alias>`);
-  throw new CliError(`${lines.length} entries have the note "${word}":${described(doc, lines)}\nSay which one with its host or alias.`);
+  if (found.by === "alias") throw new CliError(`${lines.length} entries have the alias "${word}", and it has to be unique:${described(doc, lines)}\nGive one of them another with: hostedit alias <host> <alias>`);
+  // A host on a line with others would mean less than the note does, so it's no replacement.
+  const names = lines.flatMap((i) => aliasOf(doc.lines[i] ) ?? (doc.lines[i] .hosts.length === 1 ? doc.lines[i] .hosts[0]  : []));
+  const tries = [...new Set(names)].slice(0, 3).map((name) => ({ swap: [word, name]          }));
+  throw new CliError(`${lines.length} entries have the note "${word}":${described(doc, lines)}\nSay which one with its host or alias.`, EXIT.failed, { tries });
 }
 
 /** The one line a word means, for what only a single line can have. */
@@ -83,13 +86,13 @@ export function one(doc     , word        , where       )         {
   if (picked !== null) return picked;
   const all = search(doc, word)?.lines ?? [];
   const lines = all.filter(inPlace(doc, where));
-  if (all.length === 0) throw new CliError(`${word} isn't in the hosts file.`);
+  if (all.length === 0) throw new CliError(`${word} isn't in the hosts file.`, EXIT.failed, { missing: word });
   if (lines.length === 0) throw new CliError(`${word} is somewhere else:${described(doc, all)}`);
   const owner = profiles.owners(doc);
   const places = [...new Set(lines.map((i) => owner[i]?.name ?? profiles.NONE))];
-  if (places.length > 1) throw new CliError(`${word} has several entries:${described(doc, lines)}\nPick one with --profile ${places.join(" or --profile ")}.`);
+  if (places.length > 1) throw new CliError(`${word} has several entries:${described(doc, lines)}\nPick one with --profile.`, EXIT.failed, { tries: places.map((name) => ({ with: ["--profile", name] })) });
   const ips = [...new Set(lines.map((i) => doc.lines[i] .ip))];
-  if (ips.some((ip) => !sameIp(ip, ips[0] ))) throw new CliError(`${word} has several entries:${described(doc, lines)}\nPick one with --ip ${ips.join(" or --ip ")}.`);
+  if (ips.some((ip) => !sameIp(ip, ips[0] ))) throw new CliError(`${word} has several entries:${described(doc, lines)}\nPick one with --ip.`, EXIT.failed, { tries: ips.map((ip) => ({ with: ["--ip", ip] })) });
   return lines.find((i) => doc.lines[i] .kind === "entry") ?? lines[0] ;
 }
 
@@ -119,7 +122,7 @@ export function setAlias(doc     , at        , alias               )      {
 /** Refuses a new host that would hide an alias. */
 export function refuseAlias(doc     , ip        , host        )       {
   const found = search(doc, host);
-  if (found?.by === "alias") throw new CliError(`"${host}" is an alias:${described(doc, found.lines)}\nTo change that entry's address, run: hostedit set ${ip} ${host}`);
+  if (found?.by === "alias") throw new CliError(`"${host}" is an alias:${described(doc, found.lines)}\n"set" changes that entry's address.`, EXIT.failed, { tries: [{ run: ["set", ip, host] }] });
 }
 
 export const note = (doc     , at        , text        )      => replace(doc, at, document.withLabel(doc.lines[at] , aliasOf(doc.lines[at] ), text));
@@ -134,7 +137,7 @@ function refuseClash(doc     , at        )       {
   const peers = doc.lines.filter((l, i) => i !== at && isIP(l.ip) === isIP(line.ip) && (line.kind === "entry" ? l.kind === "entry" : home && !home.on && owner[i] === home));
   for (const host of line.hosts.map((h) => h.toLowerCase())) {
     const other = peers.find((l) => hasHost(l, host) && !sameIp(l.ip, line.ip));
-    if (other) throw new CliError(`${host} already points to ${other.ip}. Disable that first: hostedit disable ${host} --ip ${other.ip}`);
+    if (other) throw new CliError(`${host} already points to ${other.ip}. Disable that first.`, EXIT.failed, { tries: [{ run: ["disable", host], with: ["--ip", other.ip] }] });
   }
 }
 
@@ -142,7 +145,7 @@ export function enable(doc     , at        )      {
   const line = doc.lines[at] ;
   if (line.kind === "entry") return doc;
   const home = profiles.owners(doc)[at];
-  if (home && !home.on) throw new CliError(`${line.hosts.map(document.printable).join(" ")} is in profile ${home.name}, which is off. Turn it on: hostedit use ${home.name}`);
+  if (home && !home.on) throw new CliError(`${line.hosts.map(document.printable).join(" ")} is in profile ${home.name}, which is off.`, EXIT.failed, { tries: [{ run: ["use", home.name] }] });
   // Turning it on would only repeat what is in effect already.
   if (line.hosts.every((h) => doc.lines.some((l) => l.kind === "entry" && sameIp(l.ip, line.ip) && hasHost(l, h.toLowerCase())))) return doc;
   const next = replace(doc, at, profiles.turnOn(line));
@@ -153,7 +156,7 @@ export function enable(doc     , at        )      {
 export function remove(doc     , at        , word        , includeDisabled = false)      {
   const home = profiles.owners(doc)[at];
   if (doc.lines[at] .kind === "disabled" && !includeDisabled && !(home && !home.on)) {
-    throw new CliError(`"${word}" is only there as a disabled entry. To delete that too, add --all.`);
+    throw new CliError(`"${word}" is only there as a disabled entry. --all deletes that too.`, EXIT.failed, { tries: [{ with: ["--all"] }] });
   }
   return { ...doc, lines: doc.lines.filter((_, i) => i !== at) };
 }

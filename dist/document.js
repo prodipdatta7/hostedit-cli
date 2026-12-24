@@ -85,7 +85,7 @@ export function noteOf(line      )         {
 /** Refuses a note that would read as an alias. */
 export function requireNote(text        )         {
   const found = ALIAS.exec(text);
-  if (found) throw new CliError(`A note can't start with "@${found[1]}", because that's how an alias is written. To set one, run: hostedit alias <host> ${found[1]}`, EXIT.usage);
+  if (found) throw new CliError(`A note can't start with "@${found[1]}", because that's how an alias is written. To set one, use: hostedit alias <entry> ${found[1]}`, EXIT.usage);
   return text;
 }
 
@@ -156,7 +156,7 @@ export function add(doc     , ip        , host        , comment = "")      {
     return comment ? { ...doc, lines: doc.lines.map((l) => (active.includes(l) && sameIp(l.ip, ip) ? withNote(l, comment) : l)) } : doc;
   }
   if (active.length > 0) {
-    throw new CliError(`${host} already points to ${active[0] .ip}. To change it, run: hostedit set ${ip} ${host}`);
+    throw new CliError(`${host} already points to ${active[0] .ip}. "set" changes that.`, EXIT.failed, { tries: [{ run: ["set", ip, host] }] });
   }
   return append(doc, newLine(ip, host, comment, defaultEol(doc)));
 }
@@ -186,9 +186,9 @@ const describe = (s          )         => (s.ip === undefined ? s.host : `${s.ho
 /** Changes the note and nothing else. A disabled entry stays disabled. */
 export function note(doc     , s          , text        )      {
   const found = doc.lines.filter((l) => (l.kind === "entry" || l.kind === "disabled") && selects(s, l));
-  if (found.length === 0) throw new CliError(`${describe(s)} isn't in the hosts file.`);
+  if (found.length === 0) throw new CliError(`${describe(s)} isn't in the hosts file.`, EXIT.failed, { missing: s.host });
   const other = found.find((l) => !sameIp(l.ip, found[0] .ip));
-  if (other) throw new CliError(`${s.host} has entries for ${found[0] .ip} and ${other.ip}. Pick one with --ip.`);
+  if (other) throw new CliError(`${s.host} has entries for ${found[0] .ip} and ${other.ip}. Pick one with --ip.`, EXIT.failed, { tries: [found[0] .ip, other.ip].map((ip) => ({ with: ["--ip", ip] })) });
   return { ...doc, lines: doc.lines.map((l) => (found.includes(l) ? withNote(l, text) : l)) };
 }
 
@@ -200,9 +200,9 @@ export function remove(doc     , s          , includeDisabled = false)      {
   });
   if (lines.length === doc.lines.length && lines.every((l, i) => l === doc.lines[i])) {
     if (doc.lines.some((l) => l.kind === "disabled" && selects(s, l))) {
-      throw new CliError(`${describe(s)} is only there as a disabled entry. To delete that too, add --all.`);
+      throw new CliError(`${describe(s)} is only there as a disabled entry. --all deletes that too.`, EXIT.failed, { tries: [{ with: ["--all"] }] });
     }
-    throw new CliError(`${describe(s)} isn't in the hosts file.`);
+    throw new CliError(`${describe(s)} isn't in the hosts file.`, EXIT.failed, { missing: s.host });
   }
   return terminated(doc, lines);
 }
@@ -225,7 +225,7 @@ function extract(line      , host        , convert                          )   
 export function disable(doc     , s          )      {
   if (!doc.lines.some((l) => l.kind === "entry" && selects(s, l))) {
     if (doc.lines.some((l) => l.kind === "disabled" && selects(s, l))) return doc;
-    throw new CliError(`${describe(s)} isn't in the hosts file.`);
+    throw new CliError(`${describe(s)} isn't in the hosts file.`, EXIT.failed, { missing: s.host });
   }
   const lines = doc.lines.flatMap((l) => (l.kind === "entry" && selects(s, l) ? extract(l, s.host, (t) => `# ${t}`) : [l]));
   return terminated(doc, lines);
@@ -236,7 +236,7 @@ export function enable(doc     , s          )      {
   const disabled = doc.lines.filter((l) => l.kind === "disabled" && selects(s, l));
   if (disabled.length === 0) {
     if (active.some((l) => selects(s, l))) return doc;
-    throw new CliError(`There is no disabled entry for ${describe(s)}.`);
+    throw new CliError(`There is no disabled entry for ${describe(s)}.`, EXIT.failed, { missing: s.host });
   }
   const chosen = new Set      ();
   for (const fam of [4, 6]) {
@@ -245,13 +245,15 @@ export function enable(doc     , s          )      {
     if (!first) continue;
     const other = options.find((l) => !sameIp(l.ip, first.ip));
     if (other) {
-      throw new CliError(`${s.host} has disabled entries for ${first.ip} and ${other.ip}. Pick one with --ip.`);
+      throw new CliError(`${s.host} has disabled entries for ${first.ip} and ${other.ip}. Pick one with --ip.`, EXIT.failed, { tries: [first.ip, other.ip].map((ip) => ({ with: ["--ip", ip] })) });
     }
     const current = active.filter((l) => family(l.ip) === fam);
     if (current.some((l) => sameIp(l.ip, first.ip))) continue;
     if (current[0]) {
       throw new CliError(
-        `${s.host} already points to ${current[0].ip}. Disable that first: hostedit disable ${s.host} --ip ${current[0].ip}`,
+        `${s.host} already points to ${current[0].ip}. Disable that first.`,
+        EXIT.failed,
+        { tries: [{ run: ["disable", s.host], with: ["--ip", current[0].ip] }] },
       );
     }
     chosen.add(first);

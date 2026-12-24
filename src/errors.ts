@@ -6,18 +6,34 @@ export const EXIT = {
   changed: 4,
 } as const;
 
+/** A command that may be what the person wants: another one, or theirs with something added or one word replaced. */
+export type Try = { run?: readonly string[]; with?: readonly string[]; swap?: readonly [from: string, to: string] };
+
+export type Help = {
+  tries?: readonly Try[];
+  /** A word that wasn't found, which may be a typo. */
+  missing?: string;
+  /** Set when something was left out of the command. */
+  incomplete?: boolean;
+  /** The lines of a change that couldn't be made. */
+  change?: readonly string[];
+  tip?: string;
+};
+
 /** An error whose message is meant for the person at the terminal. */
 export class CliError extends Error {
   readonly code: number;
-  constructor(message: string, code: number = EXIT.failed) {
+  readonly help: Help;
+  constructor(message: string, code: number = EXIT.failed, help: Help = {}) {
     super(message);
     this.code = code;
+    this.help = help;
   }
 }
 
 export class PermissionError extends CliError {
-  constructor(message: string) {
-    super(message, EXIT.permission);
+  constructor(message: string, help: Help = {}) {
+    super(message, EXIT.permission, help);
   }
 }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as d from "../src/document.ts";
+import { says } from "./says.ts";
 
 const parse = (s: string | Buffer) => d.parse(Buffer.from(s as string));
 const text = (doc: d.Doc) => d.serialize(doc).toString("utf8");
@@ -55,7 +56,7 @@ test("add changes nothing when the entry is there, whatever its case or spelling
 });
 
 test("add refuses a second address, but IPv4 and IPv6 can live together", () => {
-  assert.throws(() => d.add(parse("1.1.1.1 a\n"), "2.2.2.2", "a"), /already points to 1\.1\.1\.1.*hostedit set 2\.2\.2\.2 a/);
+  assert.throws(() => d.add(parse("1.1.1.1 a\n"), "2.2.2.2", "a"), says(/already points to 1\.1\.1\.1.*\| set 2\.2\.2\.2 a/));
   assert.equal(text(d.add(parse("127.0.0.1 a\n"), "::1", "a")), "127.0.0.1 a\n::1 a\n");
 });
 
@@ -117,7 +118,7 @@ test("remove takes the name and only the name", () => {
 });
 
 test("remove leaves disabled entries unless told otherwise", () => {
-  assert.throws(() => d.remove(parse(WINDOWS), { host: "rhino.acme.com" }), /add --all/);
+  assert.throws(() => d.remove(parse(WINDOWS), { host: "rhino.acme.com" }), says(/\| --all/));
   assert.doesNotMatch(text(d.remove(parse(WINDOWS), { host: "rhino.acme.com" }, true)), /rhino/);
 });
 

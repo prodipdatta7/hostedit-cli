@@ -32,6 +32,8 @@ test("commands, then what each one takes", () => {
   assert.deepEqual(ask(["use"], "", grouped), ["one", "two"]);
   assert.deepEqual(ask(["profile"]), ["list", "show", "move", "delete"]);
   assert.deepEqual(ask(["profile", "delete"], "t", grouped), ["two"]);
+  // One in a profile that's off can't be enabled by itself.
+  assert.deepEqual(ask(["enable"], "", "# 1.1.1.1 a\n# hostedit:profile off\n# 2.2.2.2 b\n# hostedit:end\n# hostedit:profile on\n# 3.3.3.3 c\n4.4.4.4 d\n# hostedit:end\n"), ["a", "c"]);
   assert.deepEqual(ask(["profile", "move", "one"], "", grouped), ["a"]);
   assert.deepEqual(ask(["remove", "-p"], "", grouped), ["one", "two", "none"]);
   const aliased = "1.1.1.1 a.test # @one note\n# 2.2.2.2 b.test # @two\n3.3.3.3 c.test # @$(id)\n";

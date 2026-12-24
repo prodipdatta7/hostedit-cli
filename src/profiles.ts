@@ -79,8 +79,8 @@ export function find(doc: Doc, name: string): Profile {
   const found = all.find((p) => p.name === name);
   if (found) return found;
   const guess = closest(name, all.map((p) => p.name));
-  const hint = guess ? ` Did you mean "${guess}"?` : all.length > 0 ? ` There is: ${all.map((p) => p.name).join(", ")}.` : " There are none yet.";
-  throw new CliError(`There is no profile "${name}".${hint}`);
+  const hint = all.length > 0 ? ` There is: ${all.map((p) => p.name).join(", ")}.` : " There are none yet.";
+  throw new CliError(`There is no profile "${name}".${hint}`, EXIT.failed, { tries: guess ? [{ swap: [name, guess] }] : [] });
 }
 
 /** The profile each line is in. */
@@ -119,8 +119,8 @@ function refuseClash(doc: Doc, hosts: Iterable<string>): void {
       const profile = owner[inside];
       if (sameIp(other.ip, l.ip) || !profile) continue;
       const what = `${host} points to ${doc.lines[inside]!.ip} in profile ${profile.name}, but to ${doc.lines[outside]!.ip}`;
-      if (owner[outside] === profile) throw new CliError(`${what} in the same profile. Take one out: hostedit remove ${host} --ip ${doc.lines[outside]!.ip} --profile ${profile.name}`);
-      throw new CliError(`${what} outside it. Disable that one first: hostedit disable ${host} --profile ${NONE}`);
+      if (owner[outside] === profile) throw new CliError(`${what} in the same profile. Take one out.`, EXIT.failed, { tries: [inside, outside].map((n) => ({ run: ["remove", host], with: ["--ip", doc.lines[n]!.ip, "--profile", profile.name] })) });
+      throw new CliError(`${what} outside it. Disable that one first.`, EXIT.failed, { tries: [{ run: ["disable", host], with: ["--profile", NONE] }] });
     }
   });
 }
@@ -128,7 +128,7 @@ function refuseClash(doc: Doc, hosts: Iterable<string>): void {
 /** Turns one profile on and all others off. Entries outside profiles are left alone. */
 export function use(doc: Doc, name: string | null): Doc {
   const target = name === null ? null : find(doc, name);
-  if (target && target.entries === 0) throw new CliError(`Profile ${target.name} is empty. Add to it: hostedit add <ip> <host> --profile ${target.name}`);
+  if (target && target.entries === 0) throw new CliError(`Profile ${target.name} is empty. Add to it with: hostedit add <ip> <host> --profile ${target.name}`);
   const owner = owners(doc, whole(doc));
   const lines = doc.lines.map((l, i) => {
     if (!owner[i]) return l;
@@ -192,7 +192,7 @@ export function edit(doc: Doc, s: Selector, { profile, whenOff, adds }: Edit, ch
     if (places.size > 1) {
       const names = [...places].map((p) => p?.name ?? NONE);
       const said = [...places].map((p) => (p ? `profile ${p.name}` : "no profile")).join(" and ");
-      throw new CliError(`${s.host} has entries in ${said}. Pick one with --profile ${names.join(" or --profile ")}.`);
+      throw new CliError(`${s.host} has entries in ${said}. Pick one with --profile.`, EXIT.failed, { tries: names.map((name) => ({ with: ["--profile", name] })) });
     }
     target = [...places][0] ?? null;
   }
@@ -211,7 +211,7 @@ function create(doc: Doc, name: string): Doc {
 function already(doc: Doc, p: Profile, ip: string, host: string): boolean {
   const same = doc.lines.slice(p.start, p.end).filter((l) => has(l, host) && isIP(l.ip) === isIP(ip));
   const other = same.find((l) => !sameIp(l.ip, ip));
-  if (other) throw new CliError(`${host} already points to ${other.ip} in profile ${p.name}. To change it, run: hostedit set ${ip} ${host} --profile ${p.name}`);
+  if (other) throw new CliError(`${host} already points to ${other.ip} in profile ${p.name}. "set" changes that.`, EXIT.failed, { tries: [{ run: ["set", ip, host], with: ["--profile", p.name] }] });
   return same.length > 0;
 }
 
@@ -225,6 +225,19 @@ export function add(doc: Doc, name: string, ip: string, host: string, note: stri
   return next;
 }
 
+/** Adds an entry outside profiles. A name in use anywhere is in use, so what's in them counts too. */
+export function addOutside(doc: Doc, ip: string, host: string, note: string): Doc {
+  const owner = owners(doc);
+  const at = doc.lines.findIndex((l) => l.kind === "entry" && has(l, host) && isIP(l.ip) === isIP(ip));
+  const places = new Set(doc.lines.flatMap((l, i) => (has(l, host) ? [owner[i]!] : [])));
+  if (at !== -1 && places.size > 1 && !doc.lines.some((l) => l.kind === "entry" && has(l, host) && sameIp(l.ip, ip))) {
+    // "set" would ask which of the places is meant, so say it right away.
+    const place = owner[at]?.name ?? NONE;
+    throw new CliError(`${host} already points to ${doc.lines[at]!.ip}${owner[at] ? ` in profile ${place}` : ""}. "set" changes that.`, EXIT.failed, { tries: [{ run: ["set", ip, host], with: ["--profile", place] }] });
+  }
+  return document.add(doc, ip, host, note);
+}
+
 /** Moves entries from outside profiles into one: a host, or the whole line at a position. */
 export function move(doc: Doc, name: string, s: Selector | number): Doc {
   const before = whole(doc);
@@ -236,7 +249,8 @@ export function move(doc: Doc, name: string, s: Selector | number): Doc {
     const place = owner[at];
     if (place?.name === name) return doc;
     const what = typeof s === "number" ? doc.lines[at]!.hosts.join(" ") : s.host;
-    throw new CliError(place ? `${what} is in profile ${place.name}, not outside profiles.` : `${what} isn't in the hosts file.`);
+    if (!place) throw new CliError(`${what} isn't in the hosts file.`, EXIT.failed, { missing: what });
+    throw new CliError(`${what} is in profile ${place.name}, not outside profiles.`);
   }
   const rest = { ...doc, lines: doc.lines.flatMap((l) => (moving.includes(l) ? (typeof s === "number" ? [] : (document.withoutHost(l, s.host) ?? [])) : [l])) };
   let next = before.some((p) => p.name === name) ? rest : create(rest, name);

@@ -101,6 +101,7 @@ its backups, the `hosts.hostedit-...bak` files in the folder that `hostedit path
 - **"running scripts is disabled on this system"** in PowerShell: type `hostedit.cmd` instead of `hostedit`, or `hed.cmd` instead of `hed`.
 - **"libatomic.so.1: cannot open shared object file"** on Linux: the program needs one small system library.
   On Ubuntu or Debian, run `sudo apt install libatomic1`.
+- **A command didn't work**: the error shows one to run instead, with your own options in it, ready to paste.
 - **A name doesn't go where you expect**: `hostedit doctor api.test` looks for the reason.
 - **"isn't allowed to change"**: add `-e`, or open the terminal as administrator.
 - **The real file looks wrong**: `hostedit restore -e` undoes the last change.
@@ -276,7 +277,8 @@ npm run build:standalone   # one program in build/ that needs no Node; building 
 | `src/table.ts` | The table |
 | `src/doctor.ts` | The checks behind `doctor` |
 | `src/completion.ts` | Tab completion for each shell |
-| `src/suggest.ts` | "Did you mean" |
+| `src/suggest.ts` | Guesses what a mistyped word was meant to be |
+| `src/explain.ts` | Lays out errors, with a command to run instead |
 | `src/cli.ts` | Commands and output |
 | `scripts/standalone.mjs` | Builds and packs the standalone program |
 | `scripts/ci-real-hosts.mjs` | A test on the real hosts file, for throwaway CI machines only |

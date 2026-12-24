@@ -10,7 +10,8 @@ import { examine,            } from "./doctor.js";
 import * as document from "./document.js";
 
 import * as entries from "./entries.js";
-import { ChangedError, CliError, EXIT, PermissionError } from "./errors.js";
+import { ChangedError, CliError, EXIT, PermissionError,                     } from "./errors.js";
+import { lay, rebuild,                } from "./explain.js";
 import * as platform from "./platform.js";
 import * as profiles from "./profiles.js";
 import * as store from "./store.js";
@@ -122,14 +123,23 @@ const SCRIPT = isSea() ? [] : [fileURLToPath(import.meta.url)];
 const CODES = { bold: 1, dim: 2, red: 31, green: 32, yellow: 33, cyan: 36 };
 const paint        = (style, text) => (process.stdout.isTTY && !process.env["NO_COLOR"] ? `\x1b[${CODES[style]}m${text}\x1b[0m` : text);
 const out = (text        )       => void process.stdout.write(`${text}\n`);
-const usage = (message        )           => new CliError(`${message}\nRun "hostedit --help" to see the commands.`, EXIT.usage);
+const usage = (message        , help       = {})           => new CliError(message, EXIT.usage, help);
+const incomplete = (command        , needs        )           => usage(`"hostedit ${command}" needs ${needs}.`, { incomplete: true });
 
-function didYouMean(typed                    , words          , prefix = "")         {
+/** The typed command with a word it may have meant instead. */
+function instead(typed                    , words          , prefix = "")       {
   const guess = typed === undefined ? null : closest(typed, words);
-  return guess ? ` Did you mean "${prefix}${guess}"?` : "";
+  return { tries: guess ? [{ swap: [prefix + typed, prefix + guess] }] : [] };
 }
 
 const json = (value         )       => out(JSON.stringify(value, null, 2));
+
+/** The options of the command that was typed, or all of them when that isn't clear. */
+function optionsOf(argv          )           {
+  const typed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: false }).positionals[0] ?? "";
+  const command = ALIASES[typed] ?? typed;
+  return Object.hasOwn(COMMANDS, command) ? [...COMMANDS[command] , "help"] : Object.keys(OPTIONS);
+}
 
 function parseCommandLine(argv          ) {
   try {
@@ -137,7 +147,7 @@ function parseCommandLine(argv          ) {
   } catch (e) {
     const message = (e         ).message.split(". ")[0] ;
     const typed = /^Unknown option '--([^']+)'/.exec(message)?.[1];
-    throw usage(message.replace(/\.?$/, ".") + didYouMean(typed, Object.keys(OPTIONS).filter((o) => o !== "expect"), "--"));
+    throw usage(message.replace(/\.?$/, "."), instead(typed, optionsOf(argv).filter((o) => o !== "expect"), "--"));
   }
 }
 
@@ -199,7 +209,7 @@ function each(words          , where               , byHost                     
 /** Turns the arguments into one function from the current file to the new one. */
 function planner(command        , args          , values        )                    {
   if (command === "use") {
-    if ((args.length === 1) === (values.none ?? false)) throw usage("Usage: hostedit use <profile>, or: hostedit use --none");
+    if ((args.length === 1) === (values.none ?? false)) throw incomplete("use", "one profile, or --none");
     const name = values.none ? null : profiles.requireProfile(args[0] );
     return (doc) => guardGroup(doc, profiles.use(doc, name), values);
   }
@@ -210,7 +220,7 @@ function planner(command        , args          , values        )               
       const name = profiles.requireProfile(given);
       return (doc) => guardGroup(doc, profiles.drop(doc, name), values);
     }
-    if (action !== "move" || !given || names.length === 0) throw usage(`Usage: hostedit profile ${action} <name>${action === "move" ? " <entry>..." : ""}`);
+    if (action !== "move" || !given || names.length === 0) throw incomplete(`profile ${action}`, action === "move" ? "a profile and at least one entry" : "one profile");
     const name = profiles.requireProfile(given);
     const ip = values.ip === undefined ? undefined : requireIp(values.ip);
     const plan = each(names, { ip }, (d, host) => profiles.move(d, name, { host, ip }), (d, at) => profiles.move(d, name, at));
@@ -219,8 +229,8 @@ function planner(command        , args          , values        )               
   const profile = values.profile === undefined || values.profile.toLowerCase() === profiles.NONE ? values.profile?.toLowerCase() : profiles.requireProfile(values.profile);
   if (command === "add" || command === "set") {
     const [address, ...names] = args;
-    if (!address || names.length === 0) throw usage(`Usage: hostedit ${command} <ip> <${command === "add" ? "host" : "entry"}>...`);
-    if (names.length === 1 && !hostProblem(address)) throw usage(`The address goes first: hostedit ${command} ${names[0]} ${address}`);
+    if (!address || names.length === 0) throw incomplete(command, `an address and at least one ${command === "add" ? "host" : "entry"}`);
+    if (names.length === 1 && !hostProblem(address)) throw usage("The address goes first.", { tries: [{ run: [command, names[0] , address] }] });
     const ip = requireIp(address);
     const comment = document.requireNote(requireComment(values.comment ?? ""));
     const elsewhere = (hosts                   )       => {
@@ -242,7 +252,7 @@ function planner(command        , args          , values        )               
       hosts.reduce((d, host) => {
         entries.refuseAlias(d, ip, host);
         // Without a profile, "add" looks at the whole file: a name that is in use anywhere is in use.
-        const next = named === undefined ? document.add(d, ip, host, comment) : profiles.add(d, named, ip, host, comment);
+        const next = named === undefined ? profiles.addOutside(d, ip, host, comment) : profiles.add(d, named, ip, host, comment);
         if (alias === null) return next;
         const owner = profiles.owners(next);
         const at = next.lines.findIndex((l, i) => (named === undefined ? l.kind === "entry" : owner[i]?.name === named) && l.hosts.some((h) => h.toLowerCase() === host) && sameIp(l.ip, ip));
@@ -253,25 +263,25 @@ function planner(command        , args          , values        )               
   const where = { ip, profile };
   if (command === "alias") {
     const [word, given, ...more] = args;
-    if (!word?.trim() || more.length > 0 || (given === undefined) === !values.clear) throw usage("Usage: hostedit alias <entry> <alias>, or: hostedit alias <entry> --clear");
-    if (given?.includes(".") && !hostProblem(given) && !word.includes(".")) throw usage(`The entry goes first: hostedit alias ${given} ${word}`);
+    if (!word?.trim() || more.length > 0 || (given === undefined) === !values.clear) throw incomplete("alias", "an entry and one alias, or an entry and --clear");
+    if (given?.includes(".") && !hostProblem(given) && !word.includes(".")) throw usage("The entry goes first.", { tries: [{ run: ["alias", given, word] }] });
     const alias = given === undefined ? null : aliasFor(given);
     return (doc) => entries.setAlias(doc, entries.one(doc, word, where), alias);
   }
   if (command === "note") {
     const [name, ...words] = args;
     const given = words.length > 0 ? words.join(" ") : values.comment;
-    if (!name || (given === undefined) === !values.clear) throw usage("Usage: hostedit note <entry> <text>, or: hostedit note <entry> --clear");
+    if (!name || (given === undefined) === !values.clear) throw incomplete("note", "an entry and a note, or an entry and --clear");
     if (words.length > 0 && values.comment !== undefined) throw usage("Give the note once, either after the name or as an option.");
     const text = document.requireNote(requireComment(given ?? ""));
-    if (!text && !values.clear) throw usage(`That note is empty. To take a note off, run: hostedit note ${name} --clear`);
+    if (!text && !values.clear) throw usage("That note is empty. --clear takes a note off.", { tries: [{ run: ["note", name], with: ["--clear"] }] });
     // The rerun with administrator rights gets the note as an option, so one that starts with a dash is safe.
     values.comment = values.clear ? undefined : text;
     args.length = 1;
     const byHost = (d     , host        )      => profiles.edit(d, { host, ip }, { profile }, (part) => document.note(part, { host, ip }, text));
     return each([name], where, byHost, (d, at) => entries.note(d, at, text));
   }
-  if (args.length === 0) throw usage(`Usage: hostedit ${command} <entry>...`);
+  if (args.length === 0) throw incomplete(command, "at least one entry");
   if (command !== "enable") guard(args.map((a) => a.toLowerCase()), values, command);
   return each(
     args,
@@ -281,7 +291,7 @@ function planner(command        , args          , values        )               
       if (command === "remove") return profiles.edit(d, s, { profile }, (part) => document.remove(part, s, values.all));
       if (command === "disable") return profiles.edit(d, s, { profile, whenOff: () => d }, (part) => document.disable(part, s));
       const whenOff = (p                  )        => {
-        throw new CliError(`${host} is in profile ${p.name}, which is off. ${usingProfile(p.name)}`);
+        throw new CliError(`${host} is in profile ${p.name}, which is off.`, EXIT.failed, { tries: [{ run: ["use", p.name] }] });
       };
       return profiles.edit(d, s, { profile, whenOff }, (part) => document.enable(part, s));
     },
@@ -300,6 +310,12 @@ function changedLines(before        , after        )                            
   } catch {
     return null;
   }
+}
+
+/** A few changed lines, for an error. */
+function summary(rows                           )           {
+  const shown = (rows ?? []).slice(0, 10).map((row) => `${row.sign} ${row.text}`);
+  return rows && rows.length > 10 ? [...shown, `and ${rows.length - 10} more lines`] : shown;
 }
 
 function showDiff(rows                           )       {
@@ -348,7 +364,7 @@ function change(path        , plan                            , values        , 
       if (e instanceof ChangedError && values.expect === undefined && attempt < 5) continue;
       if (!(e instanceof PermissionError)) throw e;
       const elevate = values.elevate || (process.env["HOSTEDIT_ELEVATE"] === "1" && values.expect === undefined);
-      if (!elevate) throw new PermissionError(`${e.message}\n${platform.permissionHint()}`);
+      if (!elevate) throw new PermissionError(`${e.message}\nNothing was changed.`, { tries: [{ with: ["-e"] }], tip: platform.permissionHint(), change: summary(rows) });
       report(`Asking for administrator rights to change ${path}`);
       platform.runElevated(process.execPath, [...SCRIPT, "--file", path, "--expect", store.sha256(before), ...rerun]);
       if (!store.read(path).equals(after)) throw new CliError(`${path} doesn't hold the expected content. Run "hostedit check" and "hostedit backups".`);
@@ -490,21 +506,90 @@ function showChecks(checks         )       {
   }
 }
 
+const pathOf = (file                    )         => (file === undefined ? platform.defaultHostsPath() : resolve(file));
+
+/** What could come next after these words. */
+function next(words          , current        )           {
+  const valued = Object.entries(OPTIONS).flatMap(([name, o]) => (o.type === "string" ? [`--${name}`, ...("short" in o ? [`-${o.short}`] : [])].map((spelling) => [spelling, name]) : []));
+  return complete(words, current, {
+    commands: COMMANDS,
+    aliases: ALIASES,
+    valued: Object.fromEntries(valued),
+    read: (file) => document.parse(store.read(pathOf(file))),
+    backups: (file) => store.backups(pathOf(file)).map((b) => b.name),
+  });
+}
+
 /** Answers the completion scripts. It stays silent about problems, because someone is in the middle of typing. */
 function suggest(words          )       {
-  const pathOf = (file                    )         => (file === undefined ? platform.defaultHostsPath() : resolve(file));
-  const valued = Object.entries(OPTIONS).flatMap(([name, o]) => (o.type === "string" ? [`--${name}`, ...("short" in o ? [`-${o.short}`] : [])].map((spelling) => [spelling, name]) : []));
   try {
-    const found = complete(words.slice(0, -1), (words.at(-1) ?? "").replace(/^\./, ""), {
-      commands: COMMANDS,
-      aliases: ALIASES,
-      valued: Object.fromEntries(valued),
-      read: (file) => document.parse(store.read(pathOf(file))),
-      backups: (file) => store.backups(pathOf(file)).map((b) => b.name),
-    });
-    for (const line of found) out(line);
+    for (const line of next(words.slice(0, -1), (words.at(-1) ?? "").replace(/^\./, ""))) out(line);
   } catch {
     // Nothing to offer.
+  }
+}
+
+/** How a command is written, from the help text so that the two can't differ. */
+function syntaxOf(command        , action                    )           {
+  const forms = HELP.split("\n").flatMap((l) => /^ {2}(hostedit [a-z].*?)(?: {2,}|$)/.exec(l)?.[1] ?? []);
+  const exact = forms.filter((f) => f.startsWith(`hostedit ${command} ${action} `));
+  return exact.length > 0 ? exact : forms.filter((f) => f === `hostedit ${command}` || f.startsWith(`hostedit ${command} `));
+}
+
+/** Commands like the one that was left unfinished, with names from the file where there are any. */
+function examples(command        , args          , file                    )        {
+  const words = file === undefined ? [] : ["--file", file];
+  const real = (kind          )           => next([...words, ...kind], "").filter((name) => !PROTECTED.has(name)).slice(0, 3);
+  const some = ()         => real(["doctor"])[0] ?? "api.test";
+  switch (command) {
+    case "add":
+      return [{ run: ["add", "127.0.0.1", "api.test"] }];
+    case "set":
+      return [{ run: ["set", "127.0.0.1", some()] }];
+    case "note":
+      return [{ run: ["note", args[0] ?? some(), "what it is for"] }];
+    case "alias":
+      return [{ run: ["alias", args[0] ?? some(), "short-name"] }];
+    case "enable":
+    case "disable":
+    case "doctor":
+    case "use":
+      return real([command]).map((name) => ({ run: [command, name] }));
+    case "profile":
+      return args[0] === "show" ? real(["profile", "show"]).map((name) => ({ run: ["profile", "show", name] })) : [];
+    default:
+      return [];
+  }
+}
+
+/** Fills in what an error can say beyond its message. Whatever goes wrong here, the message itself still gets out. */
+function explain(e         , argv          )            {
+  const message = e instanceof Error ? e.message : String(e);
+  if (!(e instanceof CliError)) return { message, suggestions: [] };
+  const { tries = [], missing, change, tip } = e.help;
+  const plain            = { message, suggestions: [], ...(change ? { change } : {}), tip };
+  try {
+    const { values, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: false });
+    const [typed, ...args] = positionals;
+    const command = typed === undefined ? "" : (ALIASES[typed] ?? typed);
+    const file = typeof values.file === "string" ? values.file : undefined;
+    const known = Object.hasOwn(COMMANDS, command);
+    const all        = [...tries];
+    if (missing !== undefined) {
+      const lines = document.parse(store.read(pathOf(file))).lines.filter((l) => l.kind === "entry" || l.kind === "disabled");
+      const names = [...lines.flatMap((l) => document.aliasOf(l) ?? []), ...lines.flatMap((l) => l.hosts.map((h) => h.toLowerCase()))];
+      const guess = closest(missing, names.filter((n) => n !== missing.toLowerCase()));
+      if (guess) all.push({ swap: [missing, guess] });
+    }
+    const shown = e.help.incomplete ? examples(command, args, file) : [];
+    const build = (t     )                => rebuild(argv, OPTIONS, (c) => COMMANDS[c] ?? [], t);
+    const suggestions = [...new Set([...all, ...shown].map(build).filter((s) => s !== null))];
+    // With the very command to run at hand, how it's written in general is only noise.
+    const syntax = e.code === EXIT.usage && known && (shown.length > 0 || suggestions.length === 0) ? syntaxOf(command, args[0]) : [];
+    const help = e.code === EXIT.usage && suggestions.length === 0 && syntax.length === 0 ? 'Run "hostedit --help" to see the commands.' : undefined;
+    return { ...plain, suggestions, syntax, examples: shown.length > 0 && all.length === 0, tip: tip ?? help };
+  } catch {
+    return plain;
   }
 }
 
@@ -530,7 +615,7 @@ async function main(argv          )                  {
   }
   const command = ALIASES[typed] ?? typed;
   const allowed = Object.hasOwn(COMMANDS, command) ? COMMANDS[command]  : null;
-  if (!allowed) throw usage(`There is no command "${typed}".${didYouMean(typed, Object.keys(COMMANDS))}`);
+  if (!allowed) throw usage(`There is no command "${typed}".`, instead(typed, Object.keys(COMMANDS)));
   const stray = (Object.keys(values)            ).find((o) => !allowed.includes(o));
   if (stray) throw usage(`"hostedit ${command}" has no --${stray} option.`);
   const most = { list: 1, restore: 1, use: 1, doctor: 1, completion: 1, check: 0, backups: 0, path: 0 }[command] ?? Infinity;
@@ -548,12 +633,12 @@ async function main(argv          )                  {
       return EXIT.ok;
     case "completion": {
       const wanted = args[0] === undefined ? null : script(args[0].toLowerCase());
-      if (wanted === null) throw usage(`Usage: hostedit completion <${SHELLS.join("|")}>`);
+      if (wanted === null) throw incomplete("completion", `one of these shells: ${SHELLS.join(", ")}`);
       process.stdout.write(wanted);
       return EXIT.ok;
     }
     case "doctor": {
-      if (args[0] === undefined) throw usage("Usage: hostedit doctor <entry>");
+      if (args[0] === undefined) throw incomplete("doctor", "an entry");
       const doc = document.parse(store.read(path));
       const host = entries.hostOf(doc, args[0]);
       const checks = await examine(host, doc, path === platform.defaultHostsPath());
@@ -609,7 +694,8 @@ async function main(argv          )                  {
         return EXIT.ok;
       }
       if (!PROFILE_ACTIONS.includes(args[0] ?? "")) {
-        throw usage(`${args[0] === undefined ? "" : `There is no "hostedit profile ${args[0]}".${didYouMean(args[0], PROFILE_ACTIONS)} `}Usage: hostedit profile <${PROFILE_ACTIONS.join("|")}>`);
+        if (args[0] === undefined) throw incomplete("profile", `one of these: ${PROFILE_ACTIONS.join(", ")}`);
+        throw usage(`There is no "hostedit profile ${args[0]}".`, instead(args[0], PROFILE_ACTIONS));
       }
     // falls through
     default: {
@@ -633,10 +719,13 @@ async function main(argv          )                  {
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (e) {
-  const message = e instanceof Error ? e.message : String(e);
   process.exitCode = e instanceof CliError ? e.code : EXIT.failed;
-  process.stderr.write(`hostedit: ${message}\n`);
-  if (process.argv.includes("--json")) json({ ok: false, code: process.exitCode, message });
+  const asJson = process.argv.includes("--json");
+  const explained = explain(e, process.argv.slice(2));
+  const terminal = process.stderr.isTTY && !asJson;
+  const lines = lay(explained, terminal, (style, text) => (process.env["NO_COLOR"] ? text : `\x1b[${CODES[style]}m${text}\x1b[0m`));
+  process.stderr.write(`${lines.join("\n")}\n`);
+  if (asJson) json({ ok: false, code: process.exitCode, message: explained.message, suggestions: explained.suggestions });
 }
 // A name lookup that never answers would otherwise keep the program open.
 if (process.argv[2] === "doctor") process.stdout.write("", () => process.exit());
