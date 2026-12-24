@@ -13,9 +13,9 @@ const HOSTS = "127.0.0.1 localhost shop.test\n10.0.0.1 api.test\n::1 api.test\n#
 
 const ask = (words: string[], current = "", content = HOSTS) =>
   complete(words, current, {
-    commands: { list: ["json"], add: ["file", "expect"], set: [], remove: ["all"], disable: [], enable: [], note: [], use: [], profile: [], doctor: [], restore: [], completion: [] },
+    commands: { list: ["json"], add: ["file", "expect"], set: [], remove: ["all"], disable: [], enable: [], note: [], alias: [], use: [], profile: [], doctor: [], restore: [], completion: [] },
     aliases: { rm: "remove" },
-    valued: { "-f": "file", "--file": "file", "--ip": "ip", "-c": "comment", "-p": "profile" },
+    valued: { "-f": "file", "--file": "file", "--ip": "ip", "-c": "comment", "-p": "profile", "--alias": "alias" },
     read: (file) => parse(Buffer.from(file ? `1.1.1.1 from-${file}.test\n` : content)),
     backups: () => ["b2.bak", "b1.bak"],
   });
@@ -34,6 +34,13 @@ test("commands, then what each one takes", () => {
   assert.deepEqual(ask(["profile", "delete"], "t", grouped), ["two"]);
   assert.deepEqual(ask(["profile", "move", "one"], "", grouped), ["a"]);
   assert.deepEqual(ask(["remove", "-p"], "", grouped), ["one", "two", "none"]);
+  const aliased = "1.1.1.1 a.test # @one note\n# 2.2.2.2 b.test # @two\n3.3.3.3 c.test # @$(id)\n";
+  assert.deepEqual(ask(["disable"], "", aliased), ["one", "a.test", "c.test"]);
+  assert.deepEqual(ask(["enable"], "", aliased), ["two", "b.test"]);
+  assert.deepEqual(ask(["alias"], "", aliased), ["one", "two", "a.test", "b.test", "c.test"]);
+  assert.deepEqual(ask(["alias", "one"], "", aliased), []);
+  assert.deepEqual(ask(["remove", "one", "--ip"], "", aliased), ["1.1.1.1"]);
+  assert.deepEqual(ask(["add", "1.1.1.1", "x.test", "--alias"], "", aliased), []);
   assert.deepEqual(ask(["add"]), ["127.0.0.1", "10.0.0.1", "::1"]);
   assert.deepEqual(ask(["add", "1.1.1.1"]), []);
   assert.deepEqual(ask(["set", "1.1.1.1"], "a"), ["api.test"]);

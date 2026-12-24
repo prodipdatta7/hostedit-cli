@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+- Aliases: `hostedit alias api.example.test api` gives an entry a short name of its own, and `add` takes `--alias`.
+- `remove`, `disable`, `enable`, `set`, `note`, `doctor` and `profile move` take a host, an alias or a whole note.
+  Notes can repeat. If several entries have the note you give, hostedit lists them and changes nothing.
+- `list` shows aliases, Tab completes them, and `check` finds repeated ones.
+- An existing comment that starts with a word like `@john` now counts as an alias, and a new note can't start that way.
+- An older hostedit shows an alias as part of the note, and loses it if you change the note there.
+
+The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
+macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.
+
 ## 0.5.0
 
 - Profiles: keep sets of entries, such as local and staging, and switch between them with `hostedit use <profile>`.

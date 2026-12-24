@@ -6,7 +6,7 @@
  * single-byte or UTF-8 encoding survives a read and a write untouched.
  */
 import { isIP } from "node:net";
-import { CliError } from "./errors.ts";
+import { CliError, EXIT } from "./errors.ts";
 import { hostProblem, sameIp } from "./validate.ts";
 
 export type Line = {
@@ -63,10 +63,30 @@ export function serialize(doc: Doc): Buffer {
   return Buffer.from(doc.bom + doc.lines.map((l) => l.text + l.eol).join(""), "latin1");
 }
 
-export function commentOf(line: Line): string {
+function commentOf(line: Line): string {
   const start = line.kind === "disabled" ? line.text.indexOf("#") + 1 : 0;
   const hash = line.text.indexOf("#", start);
   return hash === -1 ? "" : decode(line.text.slice(hash + 1)).trim();
+}
+
+export const ALIAS_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const ALIAS = /^@([a-z0-9][a-z0-9_-]{0,39})(?:[ \t]+(.*))?$/is;
+
+/** The short name an entry can be called by, kept as "@name" at the start of its comment. */
+export const aliasOf = (line: Line): string | null => (line.text.includes("@") ? (ALIAS.exec(commentOf(line))?.[1]!.toLowerCase() ?? null) : null);
+
+/** The comment without the alias. */
+export function noteOf(line: Line): string {
+  const comment = commentOf(line);
+  const found = ALIAS.exec(comment);
+  return found ? (found[2] ?? "") : comment;
+}
+
+/** Refuses a note that would read as an alias. */
+export function requireNote(text: string): string {
+  const found = ALIAS.exec(text);
+  if (found) throw new CliError(`A note can't start with "@${found[1]}", because that's how an alias is written. To set one, run: hostedit alias <host> ${found[1]}`, EXIT.usage);
+  return text;
 }
 
 /** Safe to print: decoded, with control characters (terminal escapes) removed. */
@@ -100,17 +120,21 @@ export function withoutHost(line: Line, host: string): Line | null {
   return makeLine(before + ip + kept + comment, line.eol);
 }
 
-function withIp(line: Line, ip: string, comment: string): Line {
-  const [before, , names, oldComment] = pieces(line);
-  if (!comment) return makeLine(before + ip + names + oldComment, line.eol);
-  return makeLine(before + ip + names.trimEnd() + encode(` # ${comment}`), line.eol);
+/** The line with another alias and note, or without them. They belong to the whole line. */
+export function withLabel(line: Line, alias: string | null, note: string): Line {
+  if (aliasOf(line) === alias && noteOf(line) === note) return line;
+  const [before, ip, names] = pieces(line);
+  const comment = [alias && `@${alias}`, note].filter(Boolean).join(" ");
+  return makeLine(before + ip + names.trimEnd() + (comment ? encode(` # ${comment}`) : ""), line.eol);
 }
 
-/** The line with another note, or with none. A note belongs to the whole line. */
-function withNote(line: Line, note: string): Line {
-  if (commentOf(line) === note) return line;
-  const [before, ip, names] = pieces(line);
-  return makeLine(before + ip + names.trimEnd() + (note ? encode(` # ${note}`) : ""), line.eol);
+const withNote = (line: Line, note: string): Line => withLabel(line, aliasOf(line), note);
+
+/** The line with another address, and another note if one is given. */
+export function withIp(line: Line, ip: string, note: string): Line {
+  const [before, , names, comment] = pieces(line);
+  const moved = makeLine(before + ip + names + comment, line.eol);
+  return note ? withNote(moved, note) : moved;
 }
 
 const has = (line: Line, host: string): boolean => line.hosts.some((h) => sameName(h, host));
@@ -183,11 +207,11 @@ export function remove(doc: Doc, s: Selector, includeDisabled = false): Doc {
   return terminated(doc, lines);
 }
 
-/** The line with that name and no other. */
+/** The line with that name and no other. The alias stays behind with the other names, as two lines can't share it. */
 export function only(line: Line, host: string): Line {
   if (line.hosts.every((h) => sameName(h, host))) return line;
   const [before, ip, , comment] = pieces(line);
-  return makeLine(`${before}${ip} ${host}${comment ? ` ${comment}` : ""}`, line.eol);
+  return withLabel(makeLine(`${before}${ip} ${host}${comment ? ` ${comment}` : ""}`, line.eol), null, noteOf(line));
 }
 
 /** Moves one name to a line of its own, leaving its neighbours as they are. */

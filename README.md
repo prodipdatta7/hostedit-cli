@@ -111,9 +111,10 @@ hostedit disable api.test             # comment it out
 hostedit enable api.test              # and bring it back
 hostedit note api.test "shop project" # put a note on an entry you already have
 hostedit note api.test --clear        # and take it off
+hostedit alias api.test api           # give an entry a short name of its own
 hostedit remove api.test web.test
 hostedit list                         # a table of every entry
-hostedit list shop                    # only those with a matching name, address, status or note
+hostedit list shop                    # only those with a matching name, alias, address, status or note
 hostedit list --active --json         # without disabled ones, for scripts
 hostedit check                        # broken, repeated or clashing lines
 hostedit doctor api.test              # why a name doesn't go where you expect
@@ -143,6 +144,28 @@ A note belongs to its line, so names that share a line share the note.
 `hostedit --help` lists every option and exit code.
 For scripts, add `--json`: [docs/json.md](docs/json.md) describes what you get.
 
+## Use a short name or a note instead of the host
+
+Wherever a command takes an entry you already have, you can give its host, its alias or its note:
+
+```
+hostedit alias shop.dev.example.test shop     # once
+hostedit disable shop                         # by alias
+hostedit set 10.0.0.5 shop
+hostedit disable "shop project"               # by note, whole and in quotes
+hostedit alias shop --clear                   # take the alias off
+hostedit add 127.0.0.1 api.test --alias api   # or give one right away
+```
+
+- **An alias is unique.** hostedit refuses one that's taken, or that is a host in the file.
+  The same host in two profiles can have two, such as `shop-local` and `shop-staging`.
+- **A note can repeat.** If several entries have it, hostedit lists them and changes nothing.
+- A host means that name alone. An alias or a note means everything on its line.
+- If a word could be more than one of these, the host wins, then the alias.
+
+The alias is kept at the start of the entry's comment, as in `127.0.0.1 api.test # @api shop project`.
+Type it without the `@`, which has a meaning of its own in PowerShell.
+
 ## Switch between sets of entries
 
 A profile is a named set of entries that you switch on and off together. The same name can be in several,
@@ -166,7 +189,7 @@ hostedit profile move local web.test  # put an entry you already have into a pro
 hostedit profile delete staging       # delete a profile and its entries
 ```
 
-`set`, `remove`, `disable`, `enable` and `note` find the entry by themselves. If a name is in more than one place,
+`set`, `remove`, `disable`, `enable`, `note` and `alias` find the entry by themselves. If a name is in more than one place,
 they ask you to add `--profile <name>`, or `--profile none` for the entry that is in no profile.
 
 In the hosts file, a profile is a block between two comments. You can edit it by hand, as long as both stay:
@@ -241,6 +264,7 @@ npm run build:standalone   # one program in build/ that needs no Node; building 
 | File | What it holds |
 | --- | --- |
 | `src/document.ts` | Parsing and every edit, as pure functions |
+| `src/entries.ts` | Finding an entry by alias or note, and editing it, as pure functions |
 | `src/profiles.ts` | Profiles, as pure functions |
 | `src/store.ts` | Read, lock, back up, write, verify |
 | `src/platform.ts` | Where the file is, and administrator rights |

@@ -74,6 +74,14 @@ assert.deepEqual([noted.status, noted.comment], ["disabled", note]);
 hostedit("note", "one.hostedit.test", "-", "typed", "--elevate");
 assert.equal(JSON.parse(hostedit("list", "one.hostedit.test", "--json"))[0].comment, "- typed");
 
+// Aliases and notes, some with awkward characters, survive the way through the administrator prompt.
+hostedit("add", "10.11.12.31", "alias.hostedit.test", "--alias", "short", "--elevate");
+hostedit("set", "10.11.12.32", "short", "--note", `it's a "note" & more`, "--elevate");
+assert.equal(await resolve("alias.hostedit.test"), "10.11.12.32");
+hostedit("disable", `it's a "note" & more`, "--elevate");
+assert.equal(doctor("short").entry, "problem");
+hostedit("remove", "short", "--all", "--elevate");
+
 // Switching profiles changes where a name really goes.
 hostedit("add", "10.11.12.21", "switch.hostedit.test", "--profile", "first", "--elevate");
 hostedit("add", "10.11.12.22", "switch.hostedit.test", "--profile", "second", "--elevate");

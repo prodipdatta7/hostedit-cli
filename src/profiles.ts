@@ -90,8 +90,8 @@ export function owners(doc: Doc, profiles: readonly Profile[] = scan(doc).profil
   return owner;
 }
 
-const turnOn = (l: Line): Line => makeLine(l.text.replace(/^[ \t]*# ?/, ""), l.eol);
-function turnOff(l: Line): Line {
+export const turnOn = (l: Line): Line => makeLine(l.text.replace(/^[ \t]*# ?/, ""), l.eol);
+export function turnOff(l: Line): Line {
   const off = makeLine(`# ${l.text}`, l.eol);
   // Commented out, a broken entry looks like any other comment and would never come back.
   if (off.kind !== "disabled") throw new CliError(`This entry has a name that isn't valid, so it can't be switched off: ${document.printable(l.text)}`);
@@ -225,28 +225,32 @@ export function add(doc: Doc, name: string, ip: string, host: string, note: stri
   return next;
 }
 
-/** Moves entries from outside profiles into one. */
-export function move(doc: Doc, name: string, s: Selector): Doc {
+/** Moves entries from outside profiles into one: a host, or the whole line at a position. */
+export function move(doc: Doc, name: string, s: Selector | number): Doc {
   const before = whole(doc);
   const owner = owners(doc, before);
-  const moving = doc.lines.filter((l, i) => !owner[i] && matches(l, s));
+  const wanted = (l: Line, i: number): boolean => (typeof s === "number" ? i === s : matches(l, s));
+  const moving = doc.lines.filter((l, i) => !owner[i] && wanted(l, i));
   if (moving.length === 0) {
-    const place = owner[doc.lines.findIndex((l) => matches(l, s))];
+    const at = doc.lines.findIndex(wanted);
+    const place = owner[at];
     if (place?.name === name) return doc;
-    throw new CliError(place ? `${s.host} is in profile ${place.name}, not outside profiles.` : `${s.host} isn't in the hosts file.`);
+    const what = typeof s === "number" ? doc.lines[at]!.hosts.join(" ") : s.host;
+    throw new CliError(place ? `${what} is in profile ${place.name}, not outside profiles.` : `${what} isn't in the hosts file.`);
   }
-  const rest = { ...doc, lines: doc.lines.flatMap((l) => (moving.includes(l) ? (document.withoutHost(l, s.host) ?? []) : [l])) };
+  const rest = { ...doc, lines: doc.lines.flatMap((l) => (moving.includes(l) ? (typeof s === "number" ? [] : (document.withoutHost(l, s.host) ?? [])) : [l])) };
   let next = before.some((p) => p.name === name) ? rest : create(rest, name);
   const target = find(next, name);
   // An entry in use stays in use where it can: in a profile that is on, or a new one when no other is.
   const live = target.on || (target.entries === 0 && !before.some((p) => p.on));
   const added = moving
-    .filter((l) => !already(next, target, l.ip, s.host))
-    .map((l) => document.only(l, s.host))
+    .map((l) => (typeof s === "number" ? l : document.only(l, s.host)))
+    // Not every(): each host has to be checked, as one of them may point elsewhere.
+    .filter((l) => l.hosts.filter((h) => already(next, target, l.ip, h)).length < l.hosts.length)
     .map((l) => (!live && l.kind === "entry" ? turnOff(l) : l))
     .map((l) => (l.eol ? l : { ...l, eol: document.defaultEol(next) }));
   next = { ...next, lines: [...next.lines.slice(0, target.end), ...added, ...next.lines.slice(target.end)] };
-  refuseClash(next, [s.host]);
+  refuseClash(next, moving.flatMap((l) => (typeof s === "number" ? l.hosts : [s.host])));
   return next;
 }
 

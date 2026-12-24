@@ -9,47 +9,53 @@ import { complete, script, SHELLS } from "./completion.ts";
 import { examine, type Check } from "./doctor.ts";
 import * as document from "./document.ts";
 import type { Doc } from "./document.ts";
+import * as entries from "./entries.ts";
 import { ChangedError, CliError, EXIT, PermissionError } from "./errors.ts";
 import * as platform from "./platform.ts";
 import * as profiles from "./profiles.ts";
 import * as store from "./store.ts";
 import { closest } from "./suggest.ts";
 import { table, type Cell, type Column, type Paint } from "./table.ts";
-import { canonicalIp, destination, hostProblem, isLoopback, requireComment, requireHost, requireIp } from "./validate.ts";
+import { canonicalIp, destination, hostProblem, isLoopback, requireComment, requireHost, requireIp, sameIp } from "./validate.ts";
 
 const HELP = `hostedit: edit this computer's hosts file safely
 
 Usage
   hostedit list [text]               Show the entries, or those containing text
   hostedit add <ip> <host>...        Add names; refuses if one points elsewhere
-  hostedit set <ip> <host>...        Point names at an address, replacing the old one
-  hostedit remove <host>...          Delete names
-  hostedit disable <host>...         Comment names out
-  hostedit enable <host>...          Bring disabled names back
-  hostedit note <host> <text>        Put a note on an entry; --clear takes it off
+  hostedit set <ip> <entry>...       Point entries at an address; a new host is added
+  hostedit remove <entry>...         Delete entries
+  hostedit disable <entry>...        Comment entries out
+  hostedit enable <entry>...         Bring disabled entries back
+  hostedit note <entry> <text>       Put a note on an entry; --clear takes it off
+  hostedit alias <entry> <alias>     Give an entry a short name of its own; --clear takes it off
   hostedit use <profile>             Turn a profile on and the others off (--none: all off)
   hostedit profile list              Show the profiles
   hostedit profile show <name>       Show the entries in one
-  hostedit profile move <name> <host>...
+  hostedit profile move <name> <entry>...
                                      Move entries you already have into a profile
   hostedit profile delete <name>     Delete a profile and its entries
   hostedit check                     Look for broken, repeated or clashing lines
-  hostedit doctor <host>             Find out why a name doesn't go where you expect
+  hostedit doctor <entry>            Find out why a name doesn't go where you expect
   hostedit backups                   List the automatic backups
   hostedit restore [backup]          Put a backup back (the newest by default)
   hostedit path                      Print where the hosts file is
   hostedit completion <shell>        Print a script that completes commands and names
                                      (bash, zsh, fish, powershell)
 
+An <entry> is a host, an alias, or a whole note in quotes. A host means that name alone.
+An alias or a note means everything on its line, and a note has to match exactly one entry.
+
 Options
   -n, --dry-run        Show the change without making it
   -e, --elevate        Ask for administrator rights if they are needed
                        (HOSTEDIT_ELEVATE=1 makes this the default)
   -c, --note <text>    Note to put after the entry (add, set); --comment works too
-      --clear          Take the note off (note)
-      --ip <ip>        Only the entry with this address (remove, disable, enable, note)
+      --alias <alias>  Alias to give the entry (add)
+      --clear          Take the note or alias off (note, alias)
+      --ip <ip>        Only the entry with this address (remove, disable, enable, note, alias)
   -p, --profile <name> Work on the entries in a profile; "none" means those in no profile
-                       (add, set, remove, disable, enable, note). "add" makes it if needed
+                       (add, set, remove, disable, enable, note, alias). "add" makes it if needed
   -a, --all            Delete disabled entries too (remove)
       --active         Leave out disabled entries (list)
       --force          Allow changes to localhost and this computer's own name
@@ -68,6 +74,7 @@ const OPTIONS = {
   elevate: { type: "boolean", short: "e" },
   comment: { type: "string", short: "c" },
   note: { type: "string" },
+  alias: { type: "string" },
   clear: { type: "boolean" },
   ip: { type: "string" },
   profile: { type: "string", short: "p" },
@@ -87,12 +94,13 @@ type Option = keyof typeof OPTIONS;
 const WRITE: Option[] = ["dry-run", "elevate", "json", "file", "expect"];
 const COMMANDS: Record<string, Option[]> = {
   list: ["active", "json", "file"],
-  add: [...WRITE, "comment", "note", "profile", "force"],
+  add: [...WRITE, "comment", "note", "alias", "profile", "force"],
   set: [...WRITE, "comment", "note", "profile", "force"],
   remove: [...WRITE, "ip", "profile", "all", "force"],
   disable: [...WRITE, "ip", "profile", "force"],
   enable: [...WRITE, "ip", "profile"],
   note: [...WRITE, "comment", "note", "clear", "ip", "profile"],
+  alias: [...WRITE, "clear", "ip", "profile"],
   use: [...WRITE, "none", "force"],
   profile: [...WRITE, "ip", "force"],
   check: ["json", "file"],
@@ -152,21 +160,39 @@ function guardGroup(before: Doc, after: Doc, values: Values): Doc {
   return after;
 }
 
+function aliasFor(value: string): string {
+  const alias = entries.requireAlias(value);
+  if (PROTECTED.has(alias)) throw new CliError(`${alias} is a name this computer relies on, so it can't be an alias.`, EXIT.usage);
+  return alias;
+}
+
 const usingProfile = (name: string): string => `Turn it on: hostedit use ${name}`;
 
 /** What to know about a change that was made to a profile that is off. */
 function notInEffect(command: string, args: string[], profile: string | undefined, after: Doc): string | null {
-  const hosts = command === "add" || command === "set" ? args.slice(1) : command === "profile" && args[0] === "move" ? args.slice(2) : [];
+  const words = command === "add" || command === "set" ? args.slice(1) : command === "profile" && args[0] === "move" ? args.slice(2) : [];
   const named = command === "profile" ? args[1] : profile;
   const target = profiles.scan(after).profiles.find((p) => p.name === named?.toLowerCase());
-  if (hosts.length > 0 && target && !target.on) return `Profile ${target.name} is off, so this isn't in effect yet. ${usingProfile(target.name)}`;
+  if (words.length > 0 && target && !target.on) return `Profile ${target.name} is off, so this isn't in effect yet. ${usingProfile(target.name)}`;
   const owner = profiles.owners(after);
-  for (const host of hosts.map((h) => h.toLowerCase())) {
-    const at = after.lines.flatMap((l, i) => (l.hosts.some((h) => h.toLowerCase() === host) ? [{ l, p: owner[i] }] : []));
-    const off = at.find(({ p }) => p && !p.on)?.p;
-    if (off && !at.some(({ l }) => l.kind === "entry")) return `Profile ${off.name} is off, so ${host} isn't in effect yet. ${usingProfile(off.name)}`;
+  for (const word of words) {
+    const at = entries.search(after, word)?.lines ?? [];
+    if (at.length === 0 || at.some((i) => after.lines[i]!.kind === "entry")) continue;
+    const off = at.map((i) => owner[i]).find((p) => p && !p.on);
+    if (off) return `Profile ${off.name} is off, so ${word} isn't in effect yet. ${usingProfile(off.name)}`;
+    if (command === "set") return `${word} is disabled, so this isn't in effect yet. Turn it on: hostedit enable ${/\s/.test(word) ? `"${word}"` : word}`;
   }
   return null;
+}
+
+/** Applies an edit for each word: to every entry with that host, or to the one line that has the alias or note. */
+function each(words: string[], where: entries.Where, byHost: (doc: Doc, host: string) => Doc, byLine: (doc: Doc, at: number, word: string) => Doc): (doc: Doc) => Doc {
+  if (words.some((w) => w.trim() === "")) throw usage("An entry can't be empty. Give its host, alias or note.");
+  return (doc) =>
+    [...new Set(words)].reduce((d, word) => {
+      const at = entries.pick(d, word, where);
+      return at === null ? byHost(d, word.toLowerCase()) : byLine(d, at, word);
+    }, doc);
 }
 
 /** Turns the arguments into one function from the current file to the new one. */
@@ -183,45 +209,73 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
       const name = profiles.requireProfile(given);
       return (doc) => guardGroup(doc, profiles.drop(doc, name), values);
     }
-    if (action !== "move" || !given || names.length === 0) throw usage(`Usage: hostedit profile ${action} <name>${action === "move" ? " <host>..." : ""}`);
+    if (action !== "move" || !given || names.length === 0) throw usage(`Usage: hostedit profile ${action} <name>${action === "move" ? " <entry>..." : ""}`);
     const name = profiles.requireProfile(given);
-    const hosts = names.map(requireHost);
     const ip = values.ip === undefined ? undefined : requireIp(values.ip);
-    return (doc) => guardGroup(doc, hosts.reduce((d, host) => profiles.move(d, name, { host, ip }), doc), values);
+    const plan = each(names, { ip }, (d, host) => profiles.move(d, name, { host, ip }), (d, at) => profiles.move(d, name, at));
+    return (doc) => guardGroup(doc, plan(doc), values);
   }
   const profile = values.profile === undefined || values.profile.toLowerCase() === profiles.NONE ? values.profile?.toLowerCase() : profiles.requireProfile(values.profile);
   if (command === "add" || command === "set") {
     const [address, ...names] = args;
-    if (!address || names.length === 0) throw usage(`Usage: hostedit ${command} <ip> <host>...`);
+    if (!address || names.length === 0) throw usage(`Usage: hostedit ${command} <ip> <${command === "add" ? "host" : "entry"}>...`);
     if (names.length === 1 && !hostProblem(address)) throw usage(`The address goes first: hostedit ${command} ${names[0]} ${address}`);
     const ip = requireIp(address);
+    const comment = document.requireNote(requireComment(values.comment ?? ""));
+    const elsewhere = (hosts: readonly string[]): void => {
+      if (!isLoopback(ip)) guard(hosts.map((h) => h.toLowerCase()), values, "point elsewhere with");
+    };
+    elsewhere(names);
+    if (command === "set") {
+      const byHost = (d: Doc, host: string): Doc => profiles.edit(d, { host }, { profile, adds: true }, (part) => document.set(part, ip, host, comment));
+      return each(names, { profile }, byHost, (d, at) => {
+        elsewhere(d.lines[at]!.hosts);
+        return entries.set(d, at, ip, comment);
+      });
+    }
     const hosts = names.map(requireHost);
-    const comment = requireComment(values.comment ?? "");
-    if (!isLoopback(ip)) guard(hosts, values, "point elsewhere with");
-    if (command === "add" && profile !== undefined && profile !== profiles.NONE) return (doc) => hosts.reduce((d, h) => profiles.add(d, profile, ip, h, comment), doc);
-    // Without a profile, "add" looks at the whole file: a name that is in use anywhere is in use.
-    if (command === "add") return (doc) => hosts.reduce((d, h) => document.add(d, ip, h, comment), doc);
-    return (doc) => hosts.reduce((d, host) => profiles.edit(d, { host }, { profile, adds: true }, (part) => document.set(part, ip, host, comment)), doc);
+    const alias = values.alias === undefined ? null : aliasFor(values.alias);
+    if (alias !== null && hosts.length > 1) throw usage("An alias belongs to one entry, so add these one at a time.");
+    const named = profile === profiles.NONE ? undefined : profile;
+    return (doc) =>
+      hosts.reduce((d, host) => {
+        entries.refuseAlias(d, ip, host);
+        // Without a profile, "add" looks at the whole file: a name that is in use anywhere is in use.
+        const next = named === undefined ? document.add(d, ip, host, comment) : profiles.add(d, named, ip, host, comment);
+        if (alias === null) return next;
+        const owner = profiles.owners(next);
+        const at = next.lines.findIndex((l, i) => (named === undefined ? l.kind === "entry" : owner[i]?.name === named) && l.hosts.some((h) => h.toLowerCase() === host) && sameIp(l.ip, ip));
+        return entries.setAlias(next, at, alias);
+      }, doc);
+  }
+  const ip = values.ip === undefined ? undefined : requireIp(values.ip);
+  const where = { ip, profile };
+  if (command === "alias") {
+    const [word, given, ...more] = args;
+    if (!word?.trim() || more.length > 0 || (given === undefined) === !values.clear) throw usage("Usage: hostedit alias <entry> <alias>, or: hostedit alias <entry> --clear");
+    if (given?.includes(".") && !hostProblem(given) && !word.includes(".")) throw usage(`The entry goes first: hostedit alias ${given} ${word}`);
+    const alias = given === undefined ? null : aliasFor(given);
+    return (doc) => entries.setAlias(doc, entries.one(doc, word, where), alias);
   }
   if (command === "note") {
     const [name, ...words] = args;
     const given = words.length > 0 ? words.join(" ") : values.comment;
-    if (!name || (given === undefined) === !values.clear) throw usage('Usage: hostedit note <host> <text>, or: hostedit note <host> --clear');
+    if (!name || (given === undefined) === !values.clear) throw usage("Usage: hostedit note <entry> <text>, or: hostedit note <entry> --clear");
     if (words.length > 0 && values.comment !== undefined) throw usage("Give the note once, either after the name or as an option.");
-    const text = requireComment(given ?? "");
+    const text = document.requireNote(requireComment(given ?? ""));
     if (!text && !values.clear) throw usage(`That note is empty. To take a note off, run: hostedit note ${name} --clear`);
-    const selector = { host: requireHost(name), ip: values.ip === undefined ? undefined : requireIp(values.ip) };
     // The rerun with administrator rights gets the note as an option, so one that starts with a dash is safe.
     values.comment = values.clear ? undefined : text;
     args.length = 1;
-    return (doc) => profiles.edit(doc, selector, { profile }, (part) => document.note(part, selector, text));
+    const byHost = (d: Doc, host: string): Doc => profiles.edit(d, { host, ip }, { profile }, (part) => document.note(part, { host, ip }, text));
+    return each([name], where, byHost, (d, at) => entries.note(d, at, text));
   }
-  if (args.length === 0) throw usage(`Usage: hostedit ${command} <host>...`);
-  const hosts = args.map(requireHost);
-  const ip = values.ip === undefined ? undefined : requireIp(values.ip);
-  if (command !== "enable") guard(hosts, values, command);
-  return (doc) =>
-    hosts.reduce((d, host) => {
+  if (args.length === 0) throw usage(`Usage: hostedit ${command} <entry>...`);
+  if (command !== "enable") guard(args.map((a) => a.toLowerCase()), values, command);
+  return each(
+    args,
+    where,
+    (d, host) => {
       const s = { host, ip };
       if (command === "remove") return profiles.edit(d, s, { profile }, (part) => document.remove(part, s, values.all));
       if (command === "disable") return profiles.edit(d, s, { profile, whenOff: () => d }, (part) => document.disable(part, s));
@@ -229,7 +283,13 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
         throw new CliError(`${host} is in profile ${p.name}, which is off. ${usingProfile(p.name)}`);
       };
       return profiles.edit(d, s, { profile, whenOff }, (part) => document.enable(part, s));
-    }, doc);
+    },
+    (d, at, word) => {
+      if (command === "enable") return entries.enable(d, at);
+      guard(d.lines[at]!.hosts.map((h) => h.toLowerCase()), values, command);
+      return command === "remove" ? entries.remove(d, at, word, values.all) : entries.disable(d, at);
+    },
+  );
 }
 
 /** The lines that change, or null when a damaged file is replaced and there are none to compare. */
@@ -289,7 +349,7 @@ function change(path: string, plan: (before: Buffer) => Buffer, values: Values, 
       const elevate = values.elevate || (process.env["HOSTEDIT_ELEVATE"] === "1" && values.expect === undefined);
       if (!elevate) throw new PermissionError(`${e.message}\n${platform.permissionHint()}`);
       report(`Asking for administrator rights to change ${path}`);
-      platform.runElevated(process.execPath, [...SCRIPT, ...rerun, "--file", path, "--expect", store.sha256(before)]);
+      platform.runElevated(process.execPath, [...SCRIPT, "--file", path, "--expect", store.sha256(before), ...rerun]);
       if (!store.read(path).equals(after)) throw new CliError(`${path} doesn't hold the expected content. Run "hostedit check" and "hostedit backups".`);
       const saved = store.backups(path)[0]?.name ?? null;
       return values.json ? result(true, saved) : finish(`Done. Backup: ${saved ?? "not found"}`);
@@ -327,7 +387,7 @@ function ago(when: Date): string {
 }
 
 /** Everything wrong with the file, in the order of its lines. */
-const problems = (doc: Doc): document.Issue[] => [...document.check(doc), ...profiles.scan(doc).issues].sort((a, b) => a.line - b.line);
+const problems = (doc: Doc): document.Issue[] => [...document.check(doc), ...profiles.scan(doc).issues, ...entries.check(doc)].sort((a, b) => a.line - b.line);
 
 function listProfiles(path: string, values: Values): void {
   const { profiles: all, issues } = profiles.scan(document.parse(store.read(path)));
@@ -358,9 +418,10 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
     const profile = owner[i]?.name ?? null;
     if (only !== undefined && profile !== only) return [];
     const status = l.kind === "disabled" ? "disabled" : troubled.has(i + 1) ? "problem" : "active";
-    const comment = document.commentOf(l).replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
-    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), comment, profile };
-    return !wanted || [row.ip, row.status, row.pointsTo, comment, profile ?? "", ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
+    const alias = document.aliasOf(l);
+    const comment = document.noteOf(l).replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
+    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), alias, comment, profile };
+    return !wanted || [row.ip, row.status, row.pointsTo, comment, alias ?? "", profile ?? "", ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
   });
   if (values.json) return out(JSON.stringify(rows, null, 2));
 
@@ -372,6 +433,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
     const mark = { active: "●", disabled: "○", problem: "▲" };
     const tone = { active: "green", disabled: "dim", problem: "yellow" } as const;
     const grouped = rows.some((r) => r.profile !== null);
+    const aliased = rows.some((r) => r.alias !== null);
     const cells = sorted.map((r): Cell[] => {
       const status = r.status as keyof typeof mark;
       const quiet = (style: Parameters<Paint>[0] | null) => (t: string) =>
@@ -379,6 +441,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
       return [
         { text: `${mark[status]} ${status}`, paint: (t) => paint(tone[status], t) },
         { text: r.hosts.join("\n"), paint: quiet("bold") },
+        ...(aliased ? [{ text: r.alias ?? "", paint: quiet("bold") }] : []),
         { text: r.ip, paint: quiet("cyan") },
         { text: r.pointsTo, paint: quiet(null) },
         ...(grouped ? [{ text: r.profile ?? "", paint: quiet(null) }] : []),
@@ -389,6 +452,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
     const columns: Column[] = [
       { title: "Status" },
       { title: "Host", min: 16 },
+      ...(aliased ? [{ title: "Alias", min: 6 }] : []),
       { title: "Address" },
       { title: "Points to", optional: true },
       ...(grouped ? [{ title: "Profile", min: 8 }] : []),
@@ -399,7 +463,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
     show(columns, cells, () => {
       // Not Math.max(...): a block list has more rows than a call can take arguments.
       const width = rows.reduce((max, r) => Math.max(max, r.ip.length), 0);
-      return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.profile ? `  [${r.profile}]` : ""}${r.comment ? `  # ${r.comment}` : ""}`);
+      return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.profile ? `  [${r.profile}]` : ""}${r.alias ? `  @${r.alias}` : ""}${r.comment ? `  # ${r.comment}` : ""}`);
     });
   }
   if (!process.stdout.isTTY) return;
@@ -488,9 +552,10 @@ async function main(argv: string[]): Promise<number> {
       return EXIT.ok;
     }
     case "doctor": {
-      if (args[0] === undefined) throw usage("Usage: hostedit doctor <host>");
-      const host = requireHost(args[0]);
-      const checks = await examine(host, document.parse(store.read(path)), path === platform.defaultHostsPath());
+      if (args[0] === undefined) throw usage("Usage: hostedit doctor <entry>");
+      const doc = document.parse(store.read(path));
+      const host = entries.hostOf(doc, args[0]);
+      const checks = await examine(host, doc, path === platform.defaultHostsPath());
       const healthy = !checks.some((c) => c.status === "problem");
       if (values.json) json({ ok: true, host, healthy, checks });
       else showChecks(checks);
@@ -550,6 +615,7 @@ async function main(argv: string[]): Promise<number> {
       const plan = planner(command, args, values);
       const flags = [
         ...(values.comment === undefined ? [] : [`--comment=${values.comment}`]),
+        ...(values.alias === undefined ? [] : [`--alias=${values.alias}`]),
         ...(values.ip === undefined ? [] : [`--ip=${values.ip}`]),
         ...(values.profile === undefined ? [] : [`--profile=${values.profile}`]),
         ...(values.none ? ["--none"] : []),
@@ -557,7 +623,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.clear ? ["--clear"] : []),
         ...(values.force ? ["--force"] : []),
       ];
-      change(path, (before) => document.serialize(plan(document.parse(before))), values, [command, ...args, ...flags], null, (after) => notInEffect(command, args, values.profile, after));
+      change(path, (before) => document.serialize(plan(document.parse(before))), values, [...flags, "--", command, ...args], null, (after) => notInEffect(command, args, values.profile, after));
       return EXIT.ok;
     }
   }

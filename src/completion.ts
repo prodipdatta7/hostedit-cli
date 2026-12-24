@@ -1,5 +1,5 @@
 /** Shell completion: the scripts for each shell, and the suggestions they ask hostedit for. */
-import type { Doc } from "./document.ts";
+import { aliasOf, type Doc } from "./document.ts";
 import { NONE, scan } from "./profiles.ts";
 import { hostProblem } from "./validate.ts";
 
@@ -120,7 +120,10 @@ export function complete(words: readonly string[], current: string, setup: Setup
   // Only names that pass the rules: anything else in the file could be code to a shell.
   const hosts = (...kinds: string[]): string[] => lines(...kinds).flatMap((l) => l.hosts.filter((h) => hostProblem(h) === null));
 
-  if (waiting === "ip") return offer(lines("entry", "disabled").filter((l) => l.hosts.some((h) => rest.length === 0 || rest.includes(h))).map((l) => l.ip));
+  // What an entry can be called by. Notes aren't offered, since they'd need quotes.
+  const entries = (...kinds: string[]): string[] => [...lines(...kinds).flatMap((l) => aliasOf(l) ?? []), ...hosts(...kinds)];
+
+  if (waiting === "ip") return offer(lines("entry", "disabled").filter((l) => rest.length === 0 || [aliasOf(l), ...l.hosts].some((name) => name !== null && rest.includes(name))).map((l) => l.ip));
   const names = (): string[] => scan(setup.read(file)).profiles.map((p) => p.name);
   if (waiting === "profile") return offer([...names(), NONE]);
   if (waiting !== undefined) return [];
@@ -131,22 +134,23 @@ export function complete(words: readonly string[], current: string, setup: Setup
     case "add":
     case "set":
       if (rest.length === 0) return offer(["127.0.0.1", ...lines("entry").map((l) => l.ip)]);
-      return command === "set" ? offer(hosts("entry")) : [];
+      return command === "set" ? offer(entries("entry")) : [];
     case "remove":
-      return offer(flags.has("--all") || flags.has("-a") ? hosts("entry", "disabled") : hosts("entry"));
+      return offer(flags.has("--all") || flags.has("-a") ? entries("entry", "disabled") : entries("entry"));
     case "disable":
-      return offer(hosts("entry"));
+      return offer(entries("entry"));
     case "enable":
-      return offer(hosts("disabled"));
+      return offer(entries("disabled"));
     case "use":
       return rest.length === 0 ? offer(names()) : [];
     case "profile":
       if (rest.length === 0) return offer(["list", "show", "move", "delete"]);
       if (rest.length === 1) return rest[0] === "list" ? [] : offer(names());
-      return rest[0] === "move" ? offer(hosts("entry", "disabled")) : [];
+      return rest[0] === "move" ? offer(entries("entry", "disabled")) : [];
     case "doctor":
     case "note":
-      return rest.length === 0 ? offer(hosts("entry", "disabled")) : [];
+    case "alias":
+      return rest.length === 0 ? offer(entries("entry", "disabled")) : [];
     case "restore":
       return rest.length === 0 ? offer(setup.backups(file)) : [];
     case "completion":

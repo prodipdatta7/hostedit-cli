@@ -13,7 +13,7 @@ Fields may be added later, so ignore ones you don't know. None is renamed or rem
 | 3 | No permission |
 | 4 | Another program changed the file meanwhile |
 
-## Changes: `add`, `set`, `remove`, `disable`, `enable`, `note`, `use`, `profile move`, `profile delete`, `restore`
+## Changes: `add`, `set`, `remove`, `disable`, `enable`, `note`, `alias`, `use`, `profile move`, `profile delete`, `restore`
 
 ```json
 {
@@ -49,7 +49,8 @@ With `--elevate`, macOS and Linux may ask for a password in the terminal.
 
 These print a plain list, `[]` when there's nothing.
 
-- `list`: `line`, `status` (`active`, `disabled` or `problem`), `ip`, `hosts`, `pointsTo`, `comment`, and `profile`, which is `null` for an entry in none
+- `list`: `line`, `status` (`active`, `disabled` or `problem`), `ip`, `hosts`, `pointsTo`,
+  `comment` (the note, without the alias), `alias` and `profile`, which are `null` for an entry without one
 - `profile show <name>`: the same as `list`, for one profile
 - `profile list`: `name`, `status` (`on` or `off`), `entries` (how many)
 - `check`: `line`, `message`

@@ -80,7 +80,7 @@ test("set keeps an unterminated shared last line apart from the new one", () => 
 test("comments are stored as UTF-8 and replaced on set", () => {
   const doc = d.set(parse("1.1.1.1 a # old\n"), "1.1.1.1", "a", "Größe বাংলা");
   assert.equal(text(doc), "1.1.1.1 a # Größe বাংলা\n");
-  assert.equal(d.commentOf(doc.lines[0]!), "Größe বাংলা");
+  assert.equal(d.noteOf(doc.lines[0]!), "Größe বাংলা");
 });
 
 test("add puts a note on an entry that's already there", () => {
@@ -98,7 +98,7 @@ test("note changes the note and nothing else", () => {
   assert.equal(change("c", "both"), `${s} # both`);
   // What was written reads back, and clearing it restores the line.
   const off = d.note(parse("# 2.2.2.2 b\n"), { host: "b" }, "off");
-  assert.deepEqual([off.lines[0]!.kind, d.commentOf(off.lines[0]!)], ["disabled", "off"]);
+  assert.deepEqual([off.lines[0]!.kind, d.noteOf(off.lines[0]!)], ["disabled", "off"]);
   assert.equal(text(d.note(off, { host: "b" }, "")), "# 2.2.2.2 b\n");
 });
 

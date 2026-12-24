@@ -75,7 +75,7 @@ test("list says what state each entry is in, and stays plain when piped", (t) =>
   const s = sandbox(t, "127.0.0.1 a # note\n1.1.1.1 b\n2.2.2.2 b\n# 10.0.0.1 c\n# just words\n");
   const rows = JSON.parse(s.run("list", "--json").out);
   assert.deepEqual(rows.map((r: { status: string }) => r.status), ["active", "active", "problem", "disabled"]);
-  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", comment: "note", profile: null });
+  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", alias: null, comment: "note", profile: null });
   assert.equal(JSON.parse(s.run("list", "--active", "--json").out).length, 3);
   assert.equal(s.run("list", "note").out, "127.0.0.1  a  # note\n");
   assert.doesNotMatch(s.run("list").out, /[│\x1b]/);
@@ -211,6 +211,55 @@ test("profiles from end to end", (t) => {
   for (const args of [["use"], ["use", "a", "--none"], ["use", "a b"], ["profile"], ["profile", "lst"], ["profile", "move", "x"], ["profile", "delete"], ["profile", "delete", "x", "--ip", "1.1.1.1"], ["add", "1.1.1.1", "a", "-p", "bad name"]]) {
     assert.equal(s.run(...args).code, 2, args.join(" "));
   }
+});
+
+test("an entry can be named by its alias or its note", (t) => {
+  const s = sandbox(t, "127.0.0.1 localhost\n127.0.0.1 riqs.test # RIQS project\n1.1.1.1 a.test b.test # shop\n# 2.2.2.2 c.test # shop\n");
+  const start = s.read();
+  const json = (...args: string[]) => JSON.parse(s.run(...args, "--json").out);
+  assert.equal(s.run("alias", "riqs.test", "RIQS").code, 0);
+  assert.match(s.read(), /^127\.0\.0\.1 riqs\.test # @riqs RIQS project$/m);
+  assert.deepEqual(json("list", "riqs").map((r: { alias: string; comment: string }) => [r.alias, r.comment]), [["riqs", "RIQS project"]]);
+  assert.match(s.run("list").out, /riqs\.test {2}@riqs {2}# RIQS project/);
+
+  assert.equal(s.run("disable", "riqs").code, 0);
+  assert.equal(s.run("enable", "riqs PROJECT").code, 0);
+  assert.equal(s.run("set", "10.0.0.9", "riqs").code, 0);
+  assert.match(s.read(), /^10\.0\.0\.9 riqs\.test # @riqs RIQS project$/m);
+  assert.equal(json("doctor", "riqs").host, "riqs.test");
+  assert.equal(s.run("set", "127.0.0.1", "RIQS project").code, 0);
+
+  const shared = s.run("disable", "shop");
+  assert.equal(shared.code, 1);
+  assert.match(shared.err, /2 entries have the note "shop":\n {2}line 3: 1\.1\.1\.1 a\.test b\.test\n {2}line 4: 2\.2\.2\.2 c\.test/);
+  assert.equal(s.run("note", "riqs", "new words").code, 0);
+  assert.equal(s.run("note", "riqs", "RIQS project").code, 0);
+  assert.equal(s.run("alias", "riqs", "--clear").code, 0);
+  assert.equal(s.read(), start);
+
+  assert.equal(s.run("add", "9.9.9.9", "x.test", "--alias", "x", "-p", "staging").code, 0);
+  assert.match(s.run("set", "9.9.9.8", "x").out, /Profile staging is off, so x isn't in effect yet/);
+  assert.match(s.run("enable", "x").err, /hostedit use staging/);
+  assert.equal(s.run("profile", "move", "staging", "RIQS project").code, 0);
+  assert.equal(json("profile", "show", "staging").length, 2);
+
+  for (const args of [["alias", "a.test"], ["alias", "a.test", "x y"], ["alias", "a.test", "b", "c"], ["alias", "a.test", "localhost"], ["alias", "a", "a.test"], ["alias", "a.test", "b", "--clear"], ["add", "1.1.1.1", "q", "r", "--alias", "z"], ["note", "a.test", "@john said so"], ["disable", " "], ["disable", "http://a.test"]]) {
+    assert.equal(s.run(...args).code, 2, args.join(" "));
+  }
+  for (const args of [["add", "1.1.1.1", "x"], ["alias", "a.test", "x"], ["alias", "x", "a"], ["remove", "no such note"], ["remove", "x", "--ip", "1.1.1.1"]]) {
+    const before = s.read();
+    if (args[2] !== "a") assert.equal(s.run(...args).code, 1, args.join(" "));
+    assert.equal(s.read(), before);
+  }
+});
+
+test("an alias or note is no way around the protected names", (t) => {
+  const s = sandbox(t, "127.0.0.1 localhost # @me loop\n");
+  for (const args of [["remove", "me"], ["disable", "loop"], ["set", "10.0.0.1", "me"]]) {
+    assert.match(s.run(...args).err, /--force/, args.join(" "));
+  }
+  assert.equal(s.read(), "127.0.0.1 localhost # @me loop\n");
+  assert.equal(s.run("disable", "me", "--force").code, 0);
 });
 
 test("switching profiles can't quietly redirect names the computer relies on", (t) => {
