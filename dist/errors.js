@@ -4,6 +4,8 @@ export const EXIT = {
   usage: 2,
   permission: 3,
   changed: 4,
+  /** The change was made, but nothing will turn it off when its time is up. */
+  timer: 5,
 }         ;
 
 /** A command that may be what the person wants: another one, or theirs with something added or one word replaced. */

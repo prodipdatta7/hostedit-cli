@@ -107,6 +107,45 @@ test("an entry keeps the time it was turned on", (t) => {
   assert.equal(s.run("note", "a.test", "(since 2026-01-02 03:04Z) x").code, 2);
 });
 
+test("an entry can be given an end time, moved and taken off again", (t) => {
+  const s = sandbox(t, "127.0.0.1 localhost\n1.1.1.1 one.test two.test # both\n# 2.2.2.2 off.test\n");
+  const now = ["--now", "2026-01-02T03:04Z"];
+  const line = (host: string) => fs.readFileSync(s.file, "utf8").split("\n").find((l) => l.split("#")[l.startsWith("#") ? 1 : 0]!.includes(host));
+  const at = (...args: string[]) => {
+    const r = s.run(...args, ...now);
+    assert.equal(r.code, 0, args.join(" ") + r.err);
+    return r.out;
+  };
+  assert.match(at("add", "10.0.0.1", "a.test", "--for", "2h", "--alias", "a", "-c", "x"), /isn't the hosts file the computer uses/);
+  assert.equal(line("a.test"), "10.0.0.1 a.test # @a (since 2026-01-02 03:04Z, until 2026-01-02 05:04Z) x");
+  at("enable", "a", "--until", "2026-01-05T00:00Z");
+  assert.match(line("a.test")!, /@a \(since 2026-01-02 03:04Z, until 2026-01-05 00:00Z\) x/);
+  at("set", "10.0.0.2", "a.test", "--for", "1w");
+  assert.match(line("a.test")!, /^10\.0\.0\.2 .*until 2026-01-09 03:04Z/);
+  at("enable", "a", "--until", "never");
+  assert.equal(line("a.test"), "10.0.0.2 a.test # @a (since 2026-01-02 03:04Z) x");
+  // Only the name that was asked for ends, not the others on its line.
+  at("add", "1.1.1.1", "one.test", "--for", "30m");
+  assert.equal(line("two.test"), "1.1.1.1 two.test # both");
+  assert.equal(line("one.test"), "1.1.1.1 one.test # (until 2026-01-02 03:34Z) both");
+  at("enable", "off.test", "--for", "1d");
+  assert.equal(line("off.test"), "2.2.2.2 off.test # (since 2026-01-02 03:04Z, until 2026-01-03 03:04Z)");
+  at("add", "3.3.3.3", "p.test", "--profile", "dev", "--for", "1d");
+  assert.match(line("p.test")!, /^# 3\.3\.3\.3 p\.test # \(until /);
+  // Long over by now, and there's no timer for this file.
+  const check = s.run("check");
+  assert.equal(check.code, 1);
+  assert.match(check.out, /one\.test should have ended .*hostedit disable one\.test/);
+  assert.equal(JSON.parse(s.run("list", "one.test", "--json").out)[0].expiresAt, "2026-01-02T03:34:00.000Z");
+
+  const before = s.read();
+  for (const wrong of [["--for", "2"], ["--for", "0h"], ["--for", "soon"], ["--until", "2026-02-31"], ["--until", "2026-13-01"], ["--until", "2025-01-01"], ["--until", "2027-01-01 25:00"], ["--for", "1h", "--until", "2027-01-01"]]) {
+    assert.equal(s.run("enable", "a.test", ...wrong, ...now).code, 2, wrong.join(" "));
+  }
+  assert.match(s.run("add", "127.0.0.1", "localhost", "--for", "1h").err, /set an end time for it unless you add --force/);
+  assert.equal(s.read(), before);
+});
+
 test("a block list with 150,000 entries works", async (t) => {
   const lines = Array.from({ length: 150_000 }, (_, i) => `0.0.0.0 ads${i}.test\n`).join("");
   // Each command gets a file of its own, so they can run side by side.
@@ -453,7 +492,8 @@ test("every command that an error suggests works", (t) => {
     [["enable", "only.test"], 1],
     [["profile", "shw", "staging"], 1],
     [["use", "stagng"], 1],
-    [["enable", "off.test", "--forse"], 0],
+    [["enable", "off.test", "--forse"], 1],
+    [["use", "staging", "--al"], 0],
     [["disable", "api", "--dry-rn"], 1],
     [["note", "api", ""], 1],
     // Left unfinished, so these are examples.

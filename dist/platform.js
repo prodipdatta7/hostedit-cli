@@ -6,7 +6,7 @@ import { CliError, EXIT, PermissionError } from "./errors.js";
 
 
 
-const systemRoot = (env     )         => env["SystemRoot"] ?? env["SYSTEMROOT"] ?? "C:\\Windows";
+export const systemRoot = (env     )         => env["SystemRoot"] ?? env["SYSTEMROOT"] ?? "C:\\Windows";
 
 /**
  * Windows lets an administrator move the folder through the registry:
@@ -56,6 +56,7 @@ export function quoteWindowsArg(arg        )         {
 const psString = (s        )         => `'${s.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
 
 export const UAC_REFUSED = 223;
+export const TIMER_FAILED = "The hosts file was changed, but the system timer for its end times couldn't be set, so nothing turns those entries off by itself.";
 
 export function elevationScript(program        , args          )         {
   return [
@@ -91,6 +92,7 @@ export function runElevated(program        , args          , platform           
   if (status === EXIT.permission && platform === "win32") {
     throw new PermissionError("Windows refused the change even with administrator rights. Security software may be guarding the file.");
   }
+  if (status === EXIT.timer) throw new CliError(TIMER_FAILED, EXIT.timer);
   if (status === EXIT.changed) throw new CliError("Something changed in the meantime, so nothing was written. Run the command again.", EXIT.changed);
   throw new CliError("The change wasn't made with administrator rights.", EXIT.permission);
 }

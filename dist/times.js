@@ -9,6 +9,7 @@
  */
 import * as document from "./document.js";
 import { aliasOf, noteOf, timesOf,                                 } from "./document.js";
+import { CliError, EXIT } from "./errors.js";
 import { canonicalIp } from "./validate.js";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -36,6 +37,29 @@ export function stamp(before     , after     , now      )      {
     return withTimes(l, { since: now, until: until && until > now ? until : null });
   });
   return { ...after, lines };
+}
+
+/** The end that "--for 2h" means. */
+export function endAfter(value        , now      )       {
+  const m = /^(\d{1,4})\s*(m|h|d|w)$/i.exec(value.trim());
+  const amount = Number(m?.[1] ?? 0);
+  if (!m || amount === 0) throw new CliError(`"${value}" isn't a length of time. Write it like 30m, 2h, 7d or 2w.`, EXIT.usage);
+  const unit = { m: MINUTE, h: 60 * MINUTE, d: DAY, w: 7 * DAY }[m[2] .toLowerCase()                         ];
+  return new Date(now.getTime() + amount * unit);
+}
+
+/** The end that "--until 2027-01-15" or "--until '2027-01-15 18:00'" means in local time, or null for "never". */
+export function endAt(value        , now      )              {
+  const text = value.trim();
+  if (text.toLowerCase() === "never") return null;
+  const m = /^(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d)(?::\d\d(?:\.\d+)?)?(Z)?)?$/i.exec(text);
+  const [y, mo, d, h, mi] = (m ?? []).slice(1, 6).map((n) => (n === undefined ? undefined : Number(n)));
+  const end = !m ? null : m[6] ? new Date(Date.UTC(y , mo  - 1, d, h, mi)) : h === undefined ? new Date(y , mo  - 1, d  + 1) : new Date(y , mo  - 1, d, h, mi);
+  // 31 February would quietly become 3 March.
+  const day = end && (m [6] ? end.getUTCDate() : h === undefined ? new Date(y , mo  - 1, d).getDate() : end.getDate());
+  if (!end || day !== d || (h ?? 0) > 23 || (mi ?? 0) > 59 || mo  > 12) throw new CliError(`"${value}" isn't a time. Write it like 2027-01-15, "2027-01-15 18:00" or never.`, EXIT.usage);
+  if (end <= now) throw new CliError(`${text} has passed already.`, EXIT.usage);
+  return end;
 }
 
 const clock = (d      )         => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;

@@ -119,6 +119,12 @@ export function setAlias(doc: Doc, at: number, alias: string | null): Doc {
   return replace(doc, at, document.withLabel(line, alias, noteOf(line)));
 }
 
+/** Gives a whole line another end time, or none. */
+export function expire(doc: Doc, at: number, until: Date | null): Doc {
+  const line = doc.lines[at]!;
+  return replace(doc, at, document.withLabel(line, aliasOf(line), noteOf(line), { since: document.timesOf(line).since, until }));
+}
+
 /** Refuses a new host that would hide an alias. */
 export function refuseAlias(doc: Doc, ip: string, host: string): void {
   const found = search(doc, host);

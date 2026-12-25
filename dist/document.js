@@ -79,10 +79,10 @@ export const aliasOf = (line      )                => (line.text.includes("@") ?
 
 const NO_TIMES        = { since: null, until: null };
 const TIME = "\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\dZ";
-const TIMES = new RegExp(`^\\((?:since (${TIME})(?:, until (${TIME}))?|until (${TIME}))\\)(?:[ \\t]+(.*))?$`, "is");
+const TIMES = new RegExp(`^\\((?:since (${TIME})(?:, until (${TIME}))?|until (${TIME}))\\)(?:[ \\t]+(.*))?$`, "s");
 
 const toDate = (text                    )              => {
-  const date = text === undefined ? null : new Date(`${text.slice(0, 10)}T${text.slice(11).toUpperCase()}`);
+  const date = text === undefined ? null : new Date(`${text.slice(0, 10)}T${text.slice(11)}`);
   return date && !Number.isNaN(date.getTime()) ? date : null;
 };
 const fromDate = (date      )         => date.toISOString().replace("T", " ").replace(/:\d\d\.\d+Z$/, "Z");
@@ -238,9 +238,20 @@ export function only(line      , host        )       {
   return withLabel(makeLine(`${before}${ip} ${host}${comment ? ` ${comment}` : ""}`, line.eol), null, noteOf(line));
 }
 
+/** Gives the entries in use for that name another end time, or none. Names that share the line keep theirs. */
+export function expire(doc     , s          , until             )      {
+  const kind = doc.lines.some((l) => l.kind === "entry" && selects(s, l)) ? "entry" : "disabled";
+  const lines = doc.lines.flatMap((l) => {
+    if (l.kind !== kind || !selects(s, l) || +timesOf(l).until  === +until ) return [l];
+    return extract(l, s.host, (t) => t).map((own) => (has(own, s.host) ? withLabel(own, aliasOf(own), noteOf(own), { since: timesOf(own).since, until }) : own));
+  });
+  return terminated(doc, lines);
+}
+
 /** Moves one name to a line of its own, leaving its neighbours as they are. */
 function extract(line      , host        , convert                          )         {
   const rest = withoutHost(line, host);
+  // Two lines need a line break between them, and terminated() sees to that.
   const own = only(line, host);
   const converted = makeLine(convert(own.text), own.eol);
   return rest ? [rest, converted] : [converted];

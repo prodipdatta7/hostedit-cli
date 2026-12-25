@@ -39,10 +39,10 @@ export function draw(rows: readonly Row[], width: number, now: Date, paint: Pain
     const [sign, place] = PLACES[r.pointsTo];
     const status: Cell = off
       ? { text: "○ off", paint: (t) => paint("dim", t) }
-      : r.status === "problem"
-        ? { text: "▲ problem", paint: (t) => paint("bold", paint("yellow", t)) }
-        : expired
-          ? { text: "▲ expired", paint: (t) => paint("bold", paint("red", t)) }
+      : expired
+        ? { text: "▲ expired", paint: (t) => paint("bold", paint("red", t)) }
+        : r.status === "problem"
+          ? { text: "▲ problem", paint: (t) => paint("bold", paint("yellow", t)) }
           : { text: "● on", paint: (t) => paint("bold", paint("green", t)) };
     const left = r.until === null ? "" : off ? (expired ? "ended" : "") : sayLeft(r.until, now);
     const soon = r.until !== null && r.until.getTime() - now.getTime() < 60 * 60_000;

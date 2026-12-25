@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { displayWidth } from "../src/table.ts";
-import { sayLeft, sayWhen, stamp } from "../src/times.ts";
+import { endAfter, endAt, sayLeft, sayWhen, stamp } from "../src/times.ts";
 import * as d from "../src/document.ts";
 import { draw, type Row } from "../src/view.ts";
 
@@ -18,6 +18,16 @@ test("times are said the way people say them", () => {
   assert.equal(sayWhen(new Date(2025, 2, 4, 5, 6), now), "4 Mar 2025");
   assert.deepEqual([-1, 0, 0.001, 1 / 60, 0.99, 1, 47.9, 48, 1439].map((n) => sayLeft(hours(n), now)), ["expired", "expired", "in 1 minute", "in 1 minute", "in 59 minutes", "in 1 hour", "in 47 hours", "in 2 days", "in 59 days"]);
   assert.equal(sayLeft(new Date(2027, 5, 1), now), "1 Jun 2027");
+});
+
+test("a day without a time lasts until it's over, in local time", () => {
+  assert.equal(+endAt("2027-01-15", now)!, +new Date(2027, 0, 16));
+  assert.equal(+endAt("2026-12-31", now)!, +new Date(2027, 0, 1));
+  assert.equal(+endAt("2026-12-25", now)!, +new Date(2026, 11, 26), "today still counts");
+  assert.equal(+endAt("2027-01-15 18:05", now)!, +new Date(2027, 0, 15, 18, 5));
+  assert.equal(endAt("2027-01-15T18:05:00.000Z", now)!.toISOString(), "2027-01-15T18:05:00.000Z");
+  assert.equal(+endAfter("90m", now), +hours(1.5));
+  assert.equal(+endAfter("2w", now), +hours(336));
 });
 
 test("a time that ran out goes when the entry is turned on again, and one to come stays", () => {

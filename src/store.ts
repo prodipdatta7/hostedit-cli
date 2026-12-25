@@ -83,7 +83,7 @@ function lockOwnerIsGone(lock: string): boolean {
   }
 }
 
-function withLock<T>(path: string, run: () => T): T {
+export function withLock<T>(path: string, run: () => T): T {
   const lock = `${path}.hostedit.lock`;
   const started = Date.now();
   const deadline = started + LOCK_WAIT_MS;

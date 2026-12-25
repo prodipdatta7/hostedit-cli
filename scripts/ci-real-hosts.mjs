@@ -4,11 +4,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve as absolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runElevated } from "../dist/platform.js";
+import { linuxScript, macScript, windowsScript } from "../dist/timer.js";
 import { sha256 } from "../dist/store.js";
 
 if (process.env.GITHUB_ACTIONS !== "true") {
@@ -133,6 +134,71 @@ if (process.platform === "linux") {
 }
 hostedit("unapply", "shop", "--elevate");
 assert.equal(doctor("shop.hostedit.test").entry, "problem");
+
+// The timer that turns entries off. Everything it leaves on the system is looked at, and has to be gone in the end.
+const mac = process.platform === "darwin";
+const folder = windows ? "C:\\Program Files\\hostedit-timer" : mac ? "/Library/Application Support/hostedit" : "/var/lib/hostedit";
+const scriptFile = join(folder, windows ? "expire.ps1" : "expire.sh");
+const isSet = () =>
+  (windows
+    ? spawnSync("schtasks", ["/Query", "/TN", "hostedit-expire"])
+    : mac
+      ? spawnSync("sudo", ["launchctl", "print", "system/io.github.hostedit.expire"])
+      : spawnSync("systemctl", ["is-active", "--quiet", "hostedit-expire.timer"])
+  ).status === 0;
+const gone = async (what) => {
+  for (let i = 0; i < 30 && (isSet() || existsSync(folder)); i++) await new Promise((r) => setTimeout(r, 1000));
+  assert.ok(!isSet() && !existsSync(folder), what);
+};
+assert.ok(!isSet() && !existsSync(folder), "nothing is set while no entry has an end time");
+
+hostedit("add", "10.11.12.61", "later.hostedit.test", "--for", "2h", "--elevate");
+assert.ok(isSet());
+assert.equal(readFileSync(scriptFile, "utf8"), windows ? windowsScript : mac ? macScript : linuxScript);
+if (windows) {
+  const acl = spawnSync("icacls", [folder, "/T"], { encoding: "utf8" }).stdout;
+  console.log(acl);
+  assert.doesNotMatch(acl, /(Users|Everyone|Authenticated Users|INTERACTIVE|runneradmin):.*\((F|M|W|WD|AD|D|DC|GW|GA)[,)]/);
+  assert.match(spawnSync("schtasks", ["/Query", "/TN", "hostedit-expire", "/XML"], { encoding: "utf8" }).stdout, /<Command>C:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe<\/Command>/i);
+} else {
+  // What malware running as this user would try.
+  assert.throws(() => writeFileSync(scriptFile, "id"), /EACCES/);
+  assert.throws(() => writeFileSync(join(folder, "other.sh"), "id"), /EACCES/);
+  assert.equal(statSync(scriptFile).uid, 0);
+}
+hostedit("enable", "later.hostedit.test", "--until", "never", "--elevate");
+await gone("taking the end off takes the timer away");
+
+if (process.platform === "linux") {
+  // Where others could swap the script, there's no timer, and that's said.
+  assert.equal(spawnSync("sudo", ["chmod", "o+w", "/var/lib"]).status, 0);
+  const refused = run("enable", "later.hostedit.test", "--for", "2h", "--elevate");
+  assert.equal(spawnSync("sudo", ["chmod", "o-w", "/var/lib"]).status, 0);
+  assert.equal(refused.status, 5);
+  assert.ok(!isSet() && !existsSync(folder));
+}
+
+// And the real thing: it ends by itself, and the other entry keeps going until it's removed.
+hostedit("set", "10.11.12.61", "later.hostedit.test", "--for", "3h", "--elevate");
+hostedit("add", "10.11.12.62", "short.hostedit.test", "--for", "1m", "--note", `it's $(id) \`id\` "x"`, "--elevate");
+assert.equal(await resolve("short.hostedit.test"), "10.11.12.62");
+const status = (name) => JSON.parse(spawnSync(program, [...script, "list", name, "--json"], { encoding: "utf8" }).stdout)[0].status;
+const began = Date.now();
+while (status("short.hostedit.test") === "active" && Date.now() - began < 180_000) await new Promise((r) => setTimeout(r, 1000));
+console.log(`turned off after ${Math.round((Date.now() - began) / 1000)} seconds`);
+assert.equal(status("short.hostedit.test"), "disabled");
+assert.equal(doctor("short.hostedit.test").entry, "problem");
+assert.equal(status("later.hostedit.test"), "active");
+assert.ok(isSet(), "the other one is still to come");
+hostedit("remove", "later.hostedit.test", "--elevate");
+await gone("no end time is left");
+assert.equal(permissions(), before);
+
+// The script takes everything away by itself when the last one ends.
+hostedit("add", "10.11.12.63", "last.hostedit.test", "--for", "1m", "--elevate");
+for (const start = Date.now(); status("last.hostedit.test") === "active" && Date.now() - start < 180_000; ) await new Promise((r) => setTimeout(r, 1000));
+assert.equal(status("last.hostedit.test"), "disabled");
+await gone("the script cleans up after the last one");
 
 const backups = JSON.parse(hostedit("backups", "--json"));
 hostedit("restore", backups.at(-1).name, "--elevate");

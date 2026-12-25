@@ -19,7 +19,8 @@ import * as projects from "./projects.ts";
 import * as store from "./store.ts";
 import { closest } from "./suggest.ts";
 import { table, type Cell, type Column, type Paint } from "./table.ts";
-import { sayWhen, stamp, toMinute } from "./times.ts";
+import * as timer from "./timer.ts";
+import { endAfter, endAt, sayWhen, stamp, toMinute } from "./times.ts";
 import { canonicalIp, destination, hostProblem, isLoopback, requireComment, requireHost, requireIp, sameIp } from "./validate.ts";
 import { draw, type Row } from "./view.ts";
 
@@ -63,6 +64,9 @@ Options
                        (HOSTEDIT_ELEVATE=1 always does, and =0 never offers to)
   -c, --note <text>    Note to put after the entry (add, set); --comment works too
       --alias <alias>  Alias to give the entry (add)
+      --for <time>     Turn the entry off by itself after 30m, 2h, 7d or 2w (add, set, enable)
+      --until <date>   Or at a date, such as 2027-01-15 or "2027-01-15 18:00"; "never" takes
+                       the end off again (add, set, enable)
       --clear          Take the note or alias off (note, alias)
       --ip <ip>        Only the entry with this address (remove, disable, enable, note, alias)
   -p, --profile <name> Work on the entries in a profile; "none" means those in no profile
@@ -81,7 +85,8 @@ Options
 
 "list" and "backups" draw a table in a terminal and print plain lines when piped.
 Every change is backed up next to the hosts file first.
-Exit codes: 0 done, 1 failed or problems found, 2 wrong usage, 3 no permission, 4 file changed meanwhile
+Exit codes: 0 done, 1 failed or problems found, 2 wrong usage, 3 no permission, 4 file changed meanwhile,
+5 changed, but nothing will turn the entry off when its time is up
 `;
 
 const OPTIONS = {
@@ -91,6 +96,8 @@ const OPTIONS = {
   note: { type: "string" },
   alias: { type: "string" },
   clear: { type: "boolean" },
+  for: { type: "string" },
+  until: { type: "string" },
   ip: { type: "string" },
   profile: { type: "string", short: "p" },
   none: { type: "boolean" },
@@ -114,11 +121,11 @@ type Option = keyof typeof OPTIONS;
 const WRITE: Option[] = ["dry-run", "elevate", "json", "file", "expect", "result", "now"];
 const COMMANDS: Record<string, Option[]> = {
   list: ["active", "json", "file"],
-  add: [...WRITE, "comment", "note", "alias", "profile", "force"],
-  set: [...WRITE, "comment", "note", "profile", "force"],
+  add: [...WRITE, "comment", "note", "alias", "for", "until", "profile", "force"],
+  set: [...WRITE, "comment", "note", "for", "until", "profile", "force"],
   remove: [...WRITE, "ip", "profile", "all", "force"],
   disable: [...WRITE, "ip", "profile", "force"],
-  enable: [...WRITE, "ip", "profile"],
+  enable: [...WRITE, "for", "until", "ip", "profile", "force"],
   note: [...WRITE, "comment", "note", "clear", "ip", "profile"],
   alias: [...WRITE, "clear", "ip", "profile"],
   use: [...WRITE, "none", "force"],
@@ -217,6 +224,13 @@ function notInEffect(command: string, args: string[], profile: string | undefine
   return null;
 }
 
+/** When the entry should end: undefined when that wasn't asked, and null for never. */
+function endOf(values: Values): Date | null | undefined {
+  if (values.for !== undefined && values.until !== undefined) throw usage("Use --for or --until, not both.");
+  if (values.for !== undefined) return endAfter(values.for, startedNow(values));
+  return values.until === undefined ? undefined : endAt(values.until, startedNow(values));
+}
+
 let started: Date | null = null;
 /** The time that goes with a change. The run with administrator rights is given it, so that it makes the very same one. */
 function startedNow(values: Values): Date {
@@ -267,6 +281,15 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
     const plan = each(names, { ip }, (d, host) => profiles.move(d, name, { host, ip }), (d, at) => profiles.move(d, name, at));
     return (doc) => guardGroup(doc, plan(doc), values);
   }
+  const until = endOf(values);
+  if (until) guard(args.map((a) => a.toLowerCase()), values, "set an end time for");
+  /** Sets the end where a change was made, for a whole line or for one of its hosts. */
+  const endLine = (doc: Doc, at: number): Doc => {
+    if (until === undefined) return doc;
+    if (until) guard(doc.lines[at]!.hosts.map((h) => h.toLowerCase()), values, "set an end time for");
+    return entries.expire(doc, at, until);
+  };
+  const endHost = (doc: Doc, s: document.Selector): Doc => (until === undefined ? doc : document.expire(doc, s, until));
   const profile = values.profile === undefined || values.profile.toLowerCase() === profiles.NONE ? values.profile?.toLowerCase() : profiles.requireProfile(values.profile);
   if (command === "add" || command === "set") {
     const [address, ...names] = args;
@@ -279,10 +302,10 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
     };
     elsewhere(names);
     if (command === "set") {
-      const byHost = (d: Doc, host: string): Doc => profiles.edit(d, { host }, { profile, adds: true }, (part) => document.set(part, ip, host, comment));
+      const byHost = (d: Doc, host: string): Doc => profiles.edit(d, { host }, { profile, adds: true }, (part) => endHost(document.set(part, ip, host, comment), { host, ip }));
       return each(names, { profile }, byHost, (d, at) => {
         elsewhere(d.lines[at]!.hosts);
-        return entries.set(d, at, ip, comment);
+        return endLine(entries.set(d, at, ip, comment), at);
       });
     }
     const hosts = names.map(requireHost);
@@ -294,10 +317,16 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
         entries.refuseAlias(d, ip, host);
         // Without a profile, "add" looks at the whole file: a name that is in use anywhere is in use.
         const next = named === undefined ? profiles.addOutside(d, ip, host, comment) : profiles.add(d, named, ip, host, comment);
-        if (alias === null) return next;
+        if (alias === null && until === undefined) return next;
         const owner = profiles.owners(next);
         const at = next.lines.findIndex((l, i) => (named === undefined ? l.kind === "entry" : owner[i]?.name === named) && l.hosts.some((h) => h.toLowerCase() === host) && sameIp(l.ip, ip));
-        return entries.setAlias(next, at, alias);
+        const line = next.lines[at]!;
+        const labelled = alias === null ? next : entries.setAlias(next, at, alias);
+        if (until === undefined) return labelled;
+        if (line.hosts.length === 1) return endLine(labelled, at);
+        // It was there already, on a line with other names, which keep going.
+        const own = document.expire({ bom: "", lines: [labelled.lines[at]!] }, { host }, until).lines;
+        return document.terminated(labelled, [...labelled.lines.slice(0, at), ...own, ...labelled.lines.slice(at + 1)]);
       }, doc);
   }
   const ip = values.ip === undefined ? undefined : requireIp(values.ip);
@@ -334,10 +363,10 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
       const whenOff = (p: profiles.Profile): never => {
         throw new CliError(`${host} is in profile ${p.name}, which is off.`, EXIT.failed, { tries: [{ run: ["use", p.name] }] });
       };
-      return profiles.edit(d, s, { profile, whenOff }, (part) => document.enable(part, s));
+      return profiles.edit(d, s, { profile, whenOff }, (part) => endHost(document.enable(part, s), s));
     },
     (d, at, word) => {
-      if (command === "enable") return entries.enable(d, at);
+      if (command === "enable") return endLine(entries.enable(d, at), at);
       guard(d.lines[at]!.hosts.map((h) => h.toLowerCase()), values, command);
       return command === "remove" ? entries.remove(d, at, word, values.all) : entries.disable(d, at);
     },
@@ -515,6 +544,22 @@ function showError(e: Explained, asJson = false): void {
 }
 
 /** Makes the change, or shows it, and says what happened. */
+/** Why an end time is only shown here and not acted on. */
+function noTimer(path: string): string | null {
+  if (path !== platform.defaultHostsPath()) return "This isn't the hosts file the computer uses, so the entry isn't turned off by itself.";
+  const reason = timer.unavailable();
+  return reason && `The entry won't be turned off by itself, as ${reason}. "hostedit list" shows when its time is up.`;
+}
+
+/** The end times in a file. One too damaged to read has none. */
+function endsIn(bytes: Buffer): Date[] {
+  try {
+    return timer.deadlines(document.parse(bytes));
+  } catch {
+    return [];
+  }
+}
+
 type More = {
   /** The backup being put back. */
   restored?: string;
@@ -556,6 +601,7 @@ async function change(path: string, plan: (before: Buffer) => Buffer, values: Va
       return;
     }
     platform.assertNotReadOnly(path);
+    const retime = path === platform.defaultHostsPath() && timer.unavailable() === null && endsIn(after).join() !== endsIn(before).join();
     if (more.approve && approved?.change !== JSON.stringify(rows)) {
       approved = null;
       approved = { change: JSON.stringify(rows), inPerson: await more.approve(rows) };
@@ -563,6 +609,7 @@ async function change(path: string, plan: (before: Buffer) => Buffer, values: Va
 
     let backup: store.Backup | undefined;
     try {
+      if (retime && !timer.hasRights()) throw new PermissionError("Setting when an entry ends needs administrator rights");
       backup = store.commit(path, before, after);
     } catch (e) {
       if (e instanceof ChangedError && values.expect === undefined && attempt < 5) continue;
@@ -580,10 +627,22 @@ async function change(path: string, plan: (before: Buffer) => Buffer, values: Va
       const saved = store.backups(path)[0]?.name ?? null;
       return values.json ? result(true, saved) : finish(`Done. Backup: ${saved ?? "not found"}`);
     }
-    if (values.expect !== undefined) return;
-    if (values.json) return result(true, backup.name);
-    report(`Changed ${path}`);
-    return finish(`Backup: ${backup.name}`);
+    let failed: unknown = null;
+    if (retime) {
+      try {
+        // From the file as it is by then, and with the lock, so that a timer at work can't take the new one away.
+        store.withLock(path, () => timer.sync(timer.deadlines(document.parse(store.read(path))), new Date()));
+      } catch (e) {
+        failed = e;
+      }
+    }
+    if (values.expect === undefined && !failed) {
+      if (values.json) return result(true, backup.name);
+      report(`Changed ${path}`);
+      return finish(`Backup: ${backup.name}`);
+    }
+    if (failed) throw failed;
+    return;
   }
 }
 
@@ -613,6 +672,16 @@ function ago(when: Date): string {
 }
 
 /** Everything wrong with the file, in the order of its lines. */
+/** Entries that should have been turned off by now, but weren't. */
+function overdue(doc: Doc, now: Date): document.Issue[] {
+  return doc.lines.flatMap((l, i) => {
+    const { until } = document.timesOf(l);
+    if (l.kind !== "entry" || !until || until > now) return [];
+    const host = document.printable(l.hosts[0]!);
+    return [{ line: i + 1, message: `${host} should have ended ${sayWhen(until, now)}. Turn it off: hostedit disable ${host}` }];
+  });
+}
+
 const problems = (doc: Doc): document.Issue[] => [...document.check(doc), ...profiles.scan(doc).issues, ...projects.scan(doc).issues, ...entries.check(doc)].sort((a, b) => a.line - b.line);
 
 function listProfiles(path: string, values: Values): void {
@@ -682,6 +751,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
     newest ? `last backup ${ago(newest.when)}` : "no backups yet",
   ];
   out(paint("dim", facts.join("  •  ")));
+  issues.push(...overdue(doc, new Date()));
   for (const i of issues.slice(0, 5)) out(paint("yellow", `▲ line ${i.line}: ${i.message}`));
   if (issues.length > 5) out(paint("yellow", `▲ ${plural(issues.length - 5, "more problem")}: hostedit check`));
 }
@@ -856,7 +926,8 @@ async function main(argv: string[]): Promise<number> {
       list(path, args[0], values);
       return EXIT.ok;
     case "check": {
-      const issues = problems(document.parse(store.read(path)));
+      const doc = document.parse(store.read(path));
+      const issues = [...problems(doc), ...overdue(doc, new Date())].sort((a, b) => a.line - b.line);
       if (values.json) out(JSON.stringify(issues, null, 2));
       else if (issues.length === 0) out("No problems found.");
       else for (const i of issues) out(`line ${i.line}: ${i.message}`);
@@ -911,13 +982,15 @@ async function main(argv: string[]): Promise<number> {
         ...(values.comment === undefined ? [] : [`--comment=${values.comment}`]),
         ...(values.alias === undefined ? [] : [`--alias=${values.alias}`]),
         ...(values.ip === undefined ? [] : [`--ip=${values.ip}`]),
+        // As the time it comes to, since an administrator may be in another time zone.
+        ...(endOf(values) === undefined ? [] : [`--until=${endOf(values)?.toISOString() ?? "never"}`]),
         ...(values.profile === undefined ? [] : [`--profile=${values.profile}`]),
         ...(values.none ? ["--none"] : []),
         ...(values.all ? ["--all"] : []),
         ...(values.clear ? ["--clear"] : []),
         ...(values.force ? ["--force"] : []),
       ];
-      await change(path, (before) => document.serialize(plan(document.parse(before))), values, () => [...flags, "--", command, ...args], { hint: (after) => notInEffect(command, args, values.profile, after) });
+      await change(path, (before) => document.serialize(plan(document.parse(before))), values, () => [...flags, "--", command, ...args], { hint: (after) => [notInEffect(command, args, values.profile, after), endOf(values) ? noTimer(path) : null].filter(Boolean).join(" ") || null });
       return EXIT.ok;
     }
   }
