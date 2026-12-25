@@ -22,7 +22,9 @@ function sandbox(t: TestContext, content = "127.0.0.1 localhost\n") {
     const r = spawnSync(PROGRAM, [...SCRIPT, ...args, "--file", file], { encoding: "utf8", env });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
-  return { dir, file, env, run, read: () => fs.readFileSync(file, "utf8"), others: () => fs.readdirSync(dir).filter((n) => n !== "hosts") };
+  // When an entry was turned on is different every time, so only the test for that looks at it.
+  const read = () => fs.readFileSync(file, "utf8").replace(/ # (@\S+ )?\(since [\d: Z-]+\)( ?)(.*)/g, (_, alias = "", gap, note) => (alias || note ? ` # ${alias}${note}`.trimEnd() : ""));
+  return { dir, file, env, run, read, others: () => fs.readdirSync(dir).filter((n) => n !== "hosts") };
 }
 
 test("says which version it is", () => {
@@ -75,10 +77,34 @@ test("list says what state each entry is in, and stays plain when piped", (t) =>
   const s = sandbox(t, "127.0.0.1 a # note\n1.1.1.1 b\n2.2.2.2 b\n# 10.0.0.1 c\n# just words\n");
   const rows = JSON.parse(s.run("list", "--json").out);
   assert.deepEqual(rows.map((r: { status: string }) => r.status), ["active", "active", "problem", "disabled"]);
-  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", alias: null, comment: "note", profile: null, project: null });
+  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", alias: null, comment: "note", profile: null, project: null, startedAt: null, expiresAt: null });
   assert.equal(JSON.parse(s.run("list", "--active", "--json").out).length, 3);
   assert.equal(s.run("list", "note").out, "127.0.0.1  a  # note\n");
   assert.doesNotMatch(s.run("list").out, /[│\x1b]/);
+});
+
+test("an entry keeps the time it was turned on", (t) => {
+  const s = sandbox(t, "127.0.0.1 localhost\n1.1.1.1 by-hand.test\n# hostedit:profile dev\n# 2.2.2.2 dev.test\n# hostedit:end\n");
+  const raw = () => fs.readFileSync(s.file, "utf8");
+  const at = (...args: string[]) => assert.equal(s.run(...args).code, 0, args.join(" "));
+  at("add", "10.0.0.1", "a.test", "-c", "Café", "--alias", "a", "--now", "2026-01-02T03:04:59Z");
+  assert.match(raw(), /^10\.0\.0\.1 a\.test # @a \(since 2026-01-02 03:04Z\) Café$/m);
+  at("note", "a", "changed");
+  at("alias", "a", "b");
+  at("add", "10.0.0.1", "a.test", "-c", "again");
+  at("disable", "b");
+  assert.match(raw(), /^# 10\.0\.0\.1 a\.test # @b \(since 2026-01-02 03:04Z\) again$/m);
+  const row = (host: string) => JSON.parse(s.run("list", "--json").out).find((r: { hosts: string[] }) => r.hosts.includes(host));
+  assert.deepEqual([row("a.test").startedAt, row("a.test").comment, row("a.test").alias], [null, "again", "b"]);
+  at("enable", "again", "--now", "2026-01-03T00:00Z");
+  assert.equal(row("a.test").startedAt, "2026-01-03T00:00:00.000Z");
+  at("set", "10.0.0.2", "b", "--now", "2026-01-04T00:00Z");
+  assert.equal(row("a.test").startedAt, "2026-01-04T00:00:00.000Z");
+  at("use", "dev", "--now", "2026-01-05T00:00Z");
+  assert.equal(row("dev.test").startedAt, "2026-01-05T00:00:00.000Z");
+  assert.match(raw(), /^1\.1\.1\.1 by-hand\.test$/m, "nothing is made up for an entry made by hand");
+  assert.equal(s.run("add", "1.2.3.4", "x.test", "--now", "nonsense").code, 2);
+  assert.equal(s.run("note", "a.test", "(since 2026-01-02 03:04Z) x").code, 2);
 });
 
 test("a block list with 150,000 entries works", async (t) => {
@@ -246,6 +272,7 @@ test("a project's entries from end to end", (t) => {
   assert.equal(there("apply", "--check").code, 1);
   assert.equal(there("apply", "--yes").code, 0);
   assert.equal(s.read(), "127.0.0.1 localhost\n# hostedit:project shop\n127.0.0.1 shop.test # Café\n127.0.0.1 api.shop.test # Café\n# hostedit:project-end\n");
+  assert.match(fs.readFileSync(s.file, "utf8"), /shop\.test # \(since [^)]+\) Café\n/);
   assert.equal(there("apply", "--check").code, 0);
   assert.equal(JSON.parse(there("apply", "--yes", "--json").out).changed, false);
   const rows = JSON.parse(there("list", "--json").out);
@@ -462,10 +489,10 @@ test("--json reports changes, dry runs and errors", (t) => {
     const r = s.run(...args, "--json");
     return { code: r.code, ...JSON.parse(r.out) };
   };
-  const diff = [{ sign: "+", line: 2, text: "10.0.0.1 a.test # é" }];
-  const dry = json("add", "10.0.0.1", "a.test", "-c", "é", "-n");
+  const diff = [{ sign: "+", line: 2, text: "10.0.0.1 a.test # (since 2026-01-02 03:04Z) é" }];
+  const dry = json("add", "10.0.0.1", "a.test", "--now", "2026-01-02T03:04Z", "-c", "é", "-n");
   assert.deepEqual(dry, { code: 0, ok: true, changed: false, dryRun: true, path: s.file, restored: null, backup: null, diff, note: null });
-  const added = json("add", "10.0.0.1", "a.test", "-c", "é");
+  const added = json("add", "10.0.0.1", "a.test", "--now", "2026-01-02T03:04Z", "-c", "é");
   assert.deepEqual({ ...added, backup: null }, { ...dry, changed: true, dryRun: false });
   assert.ok(s.others().includes(added.backup));
   const again = json("add", "10.0.0.1", "a.test");

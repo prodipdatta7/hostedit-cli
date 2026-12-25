@@ -67,7 +67,8 @@ asking a person: they're guesses. The message is for people and may be reworded,
 These print a plain list, `[]` when there's nothing.
 
 - `list`: `line`, `status` (`active`, `disabled` or `problem`), `ip`, `hosts`, `pointsTo`,
-  `comment` (the note, without the alias), `alias`, `profile` and `project`, which are `null` for an entry without one
+  `comment` (the note, without the alias), `alias`, `profile` and `project`, which are `null` for an entry without one,
+  `startedAt` (when hostedit turned it on) and `expiresAt`, as UTC times such as `2026-12-25T10:30:00.000Z`, or `null`
 - `profile show <name>`: the same as `list`, for one profile
 - `profile list`: `name`, `status` (`on` or `off`), `entries` (how many)
 - `check`: `line`, `message`

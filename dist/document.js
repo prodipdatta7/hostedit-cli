@@ -75,17 +75,39 @@ const ALIAS = /^@([a-z0-9][a-z0-9_-]{0,39})(?:[ \t]+(.*))?$/is;
 /** The short name an entry can be called by, kept as "@name" at the start of its comment. */
 export const aliasOf = (line      )                => (line.text.includes("@") ? (ALIAS.exec(commentOf(line))?.[1] .toLowerCase() ?? null) : null);
 
-/** The comment without the alias. */
-export function noteOf(line      )         {
+/** When the entry was turned on, and when it's meant to end. times.ts has the rest. */
+
+const NO_TIMES        = { since: null, until: null };
+const TIME = "\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\dZ";
+const TIMES = new RegExp(`^\\((?:since (${TIME})(?:, until (${TIME}))?|until (${TIME}))\\)(?:[ \\t]+(.*))?$`, "is");
+
+const toDate = (text                    )              => {
+  const date = text === undefined ? null : new Date(`${text.slice(0, 10)}T${text.slice(11).toUpperCase()}`);
+  return date && !Number.isNaN(date.getTime()) ? date : null;
+};
+const fromDate = (date      )         => date.toISOString().replace("T", " ").replace(/:\d\d\.\d+Z$/, "Z");
+
+/** What follows the alias: the times, if any, and the note. */
+function rest(line      )                                 {
   const comment = commentOf(line);
-  const found = ALIAS.exec(comment);
-  return found ? (found[2] ?? "") : comment;
+  const alias = ALIAS.exec(comment);
+  const text = alias ? (alias[2] ?? "") : comment;
+  const found = TIMES.exec(text);
+  const times = found ? { since: toDate(found[1]), until: toDate(found[2] ?? found[3]) } : NO_TIMES;
+  // One that isn't a real date is just a note.
+  return times.since || times.until ? { times, note: found [4] ?? "" } : { times: NO_TIMES, note: text };
 }
+
+export const timesOf = (line      )        => (line.text.includes("(") ? rest(line).times : NO_TIMES);
+
+/** The comment without the alias and the times. */
+export const noteOf = (line      )         => rest(line).note;
 
 /** Refuses a note that would read as an alias. */
 export function requireNote(text        )         {
   const found = ALIAS.exec(text);
   if (found) throw new CliError(`A note can't start with "@${found[1]}", because that's how an alias is written. To set one, use: hostedit alias <entry> ${found[1]}`, EXIT.usage);
+  if (TIMES.test(text)) throw new CliError("A note can't start with times in brackets, because that's how hostedit keeps them.", EXIT.usage);
   return text;
 }
 
@@ -120,11 +142,13 @@ export function withoutHost(line      , host        )              {
   return makeLine(before + ip + kept + comment, line.eol);
 }
 
-/** The line with another alias and note, or without them. They belong to the whole line. */
-export function withLabel(line      , alias               , note        )       {
-  if (aliasOf(line) === alias && noteOf(line) === note) return line;
+/** The line with another alias and note, or without them. They belong to the whole line, and so do its times. */
+export function withLabel(line      , alias               , note        , times        = timesOf(line))       {
+  const now = timesOf(line);
+  if (aliasOf(line) === alias && noteOf(line) === note && +now.since  === +times.since  && +now.until  === +times.until ) return line;
   const [before, ip, names] = pieces(line);
-  const comment = [alias && `@${alias}`, note].filter(Boolean).join(" ");
+  const said = [times.since && `since ${fromDate(times.since)}`, times.until && `until ${fromDate(times.until)}`].filter(Boolean).join(", ");
+  const comment = [alias && `@${alias}`, said && `(${said})`, note].filter(Boolean).join(" ");
   return makeLine(before + ip + names.trimEnd() + (comment ? encode(` # ${comment}`) : ""), line.eol);
 }
 

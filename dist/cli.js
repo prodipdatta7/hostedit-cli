@@ -19,7 +19,9 @@ import * as projects from "./projects.js";
 import * as store from "./store.js";
 import { closest } from "./suggest.js";
 import { table,                                    } from "./table.js";
+import { sayWhen, stamp, toMinute } from "./times.js";
 import { canonicalIp, destination, hostProblem, isLoopback, requireComment, requireHost, requireIp, sameIp } from "./validate.js";
+import { draw,          } from "./view.js";
 
 const HELP = `hostedit: edit this computer's hosts file safely
 "hed" and "hst" are shorter names for the same command.
@@ -105,10 +107,11 @@ const OPTIONS = {
   // Set by hostedit itself when it runs again with administrator rights.
   expect: { type: "string" },
   result: { type: "string" },
+  now: { type: "string" },
 }         ;
 
 
-const WRITE           = ["dry-run", "elevate", "json", "file", "expect", "result"];
+const WRITE           = ["dry-run", "elevate", "json", "file", "expect", "result", "now"];
 const COMMANDS                           = {
   list: ["active", "json", "file"],
   add: [...WRITE, "comment", "note", "alias", "profile", "force"],
@@ -138,7 +141,7 @@ const PROTECTED = new Set(["localhost", "localhost.localdomain", "ip6-localhost"
 /** What Node has to be told to run. The standalone program is Node and script in one. */
 const SCRIPT = isSea() ? [] : [fileURLToPath(import.meta.url)];
 
-const CODES = { bold: 1, dim: 2, red: 31, green: 32, yellow: 33, cyan: 36 };
+const CODES = { bold: 1, dim: 2, italic: 3, red: 31, green: 32, yellow: 33, blue: 34, magenta: 35, cyan: 36 };
 const paint        = (style, text) => (process.stdout.isTTY && !process.env["NO_COLOR"] ? `\x1b[${CODES[style]}m${text}\x1b[0m` : text);
 const out = (text        )       => void process.stdout.write(`${text}\n`);
 const usage = (message        , help       = {})           => new CliError(message, EXIT.usage, help);
@@ -212,6 +215,14 @@ function notInEffect(command        , args          , profile                   
     if (command === "set") return `${word} is disabled, so this isn't in effect yet. Turn it on: hostedit enable ${/\s/.test(word) ? `"${word}"` : word}`;
   }
   return null;
+}
+
+let started              = null;
+/** The time that goes with a change. The run with administrator rights is given it, so that it makes the very same one. */
+function startedNow(values        )       {
+  started ??= toMinute(values.now === undefined ? new Date() : new Date(values.now));
+  if (Number.isNaN(started.getTime())) throw usage("--now has to be a time.");
+  return started;
 }
 
 /** Applies an edit for each word: to every entry with that host, or to the one line that has the alias or note. */
@@ -376,7 +387,7 @@ async function applyProject(path        , given                    , values     
   // Read once. What's shown, agreed to and written all come from this.
   const project = readProject(source);
   let last                          = null;
-  const plan = (doc     )      => (last = projects.apply(doc, project)).doc;
+  const plan = (doc     )      => stamp(doc, (last = projects.apply(doc, project)).doc, startedNow(values));
 
   if (values.check) {
     const before = document.parse(store.read(path));
@@ -564,7 +575,7 @@ async function change(path        , plan                            , values    
         showError({ message: e.message, change: summary(rows), suggestions: [] });
         if (!(await confirm("\nRun it with administrator rights now?"))) throw new PermissionError("Nothing was changed.", refused);
       }
-      platform.runElevated(process.execPath, [...SCRIPT, "--file", path, "--expect", store.sha256(before), "--result", store.sha256(after), ...rerun()]);
+      platform.runElevated(process.execPath, [...SCRIPT, "--file", path, "--expect", store.sha256(before), "--result", store.sha256(after), "--now", startedNow(values).toISOString(), ...rerun()]);
       if (!store.read(path).equals(after)) throw new CliError(`${path} doesn't hold the expected content. Run "hostedit check" and "hostedit backups".`);
       const saved = store.backups(path)[0]?.name ?? null;
       return values.json ? result(true, saved) : finish(`Done. Backup: ${saved ?? "not found"}`);
@@ -587,8 +598,8 @@ function pickBackup(path        , wanted                    )               {
 
 /** A table in a terminal wide enough for one, and plain lines everywhere else. */
 function show(columns          , rows          , plain                )       {
-  const drawn = process.stdout.isTTY ? table(columns, rows, process.stdout.columns || 80, paint) : null;
-  for (const line of drawn ?? plain()) out(line);
+  const drawn = process.stdout.isTTY ? table(columns, [{ rows }], process.stdout.columns || 80, paint) : null;
+  for (const line of drawn?.lines ?? plain()) out(line);
 }
 
 const plural = (n        , word        , many = `${word}s`)         => `${n} ${n === 1 ? word : many}`;
@@ -633,10 +644,11 @@ function list(path        , filter                    , values        , only    
     if (l.kind !== "entry" && (l.kind !== "disabled" || values.active)) return [];
     const profile = owner[i]?.name ?? null;
     if (only !== undefined && profile !== only) return [];
-    const status = l.kind === "disabled" ? "disabled" : troubled.has(i + 1) ? "problem" : "active";
+    const status                = l.kind === "disabled" ? "disabled" : troubled.has(i + 1) ? "problem" : "active";
     const alias = document.aliasOf(l);
+    const { since, until } = document.timesOf(l);
     const comment = document.noteOf(l).replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
-    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), alias, comment, profile, project: from[i] ?? null };
+    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), alias, comment, profile, project: from[i] ?? null, startedAt: since && l.kind === "entry" ? since.toISOString() : null, expiresAt: until ? until.toISOString() : null };
     return !wanted || [row.ip, row.status, row.pointsTo, comment, alias ?? "", profile ?? "", row.project ?? "", ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
   });
   if (values.json) return out(JSON.stringify(rows, null, 2));
@@ -644,46 +656,22 @@ function list(path        , filter                    , values        , only    
   if (rows.length === 0) {
     out(only !== undefined ? `Profile ${only} is empty.` : filter ? `No entries match "${filter}".` : 'There are no entries yet. Add one with: hostedit add 127.0.0.1 api.test');
   } else {
-    // What's in effect comes first. The line column still says where each one is.
-    const sorted = [...rows.filter((r) => r.status !== "disabled"), ...rows.filter((r) => r.status === "disabled")];
-    const mark = { active: "●", disabled: "○", problem: "▲" };
-    const tone = { active: "green", disabled: "dim", problem: "yellow" }         ;
-    const grouped = rows.some((r) => r.profile !== null);
-    const aliased = rows.some((r) => r.alias !== null);
-    const shared = rows.some((r) => r.project !== null);
-    const cells = sorted.map((r)         => {
-      const status = r.status                     ;
-      const quiet = (style                             ) => (t        ) =>
-        status === "disabled" ? paint("dim", t) : style ? paint(style, t) : t;
-      return [
-        { text: `${mark[status]} ${status}`, paint: (t) => paint(tone[status], t) },
-        { text: r.hosts.join("\n"), paint: quiet("bold") },
-        ...(aliased ? [{ text: r.alias ?? "", paint: quiet("bold") }] : []),
-        { text: r.ip, paint: quiet("cyan") },
-        { text: r.pointsTo, paint: quiet(null) },
-        ...(grouped ? [{ text: r.profile ?? "", paint: quiet(null) }] : []),
-        ...(shared ? [{ text: r.project ?? "", paint: quiet(null) }] : []),
-        { text: r.comment, paint: quiet(null) },
-        { text: String(r.line), paint: quiet("dim") },
-      ];
-    });
-    const columns           = [
-      { title: "Status" },
-      { title: "Host", min: 16 },
-      ...(aliased ? [{ title: "Alias", min: 6 }] : []),
-      { title: "Address" },
-      { title: "Points to", optional: true },
-      ...(grouped ? [{ title: "Profile", min: 8 }] : []),
-      ...(shared ? [{ title: "Project", min: 8 }] : []),
-      { title: "Note", min: 10 },
-      { title: "Line", optional: true },
-    ];
+    const now = new Date();
+    const time = (iso               )              => (iso === null ? null : new Date(iso));
+    const shown = ()        => rows.map((r) => ({ ...r, note: r.comment, since: time(r.startedAt), until: time(r.expiresAt) }));
+    const drawn = process.stdout.isTTY ? draw(shown(), process.stdout.columns || 80, now, paint) : null;
     if (process.stdout.isTTY) out(paint("dim", path));
-    show(columns, cells, () => {
+    if (drawn) {
+      for (const line of drawn.lines) out(line);
+      if (drawn.hidden.length > 0) out(paint("dim", `Left out, as the window is narrow: ${drawn.hidden.join(", ")}`));
+    } else {
       // Not Math.max(...): a block list has more rows than a call can take arguments.
       const width = rows.reduce((max, r) => Math.max(max, r.ip.length), 0);
-      return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.profile ? `  [${r.profile}]` : ""}${r.project ? `  [project ${r.project}]` : ""}${r.alias ? `  @${r.alias}` : ""}${r.comment ? `  # ${r.comment}` : ""}`);
-    });
+      for (const r of rows) {
+        const marks = [r.status === "disabled" && "(disabled)", r.profile && `[${r.profile}]`, r.project && `[project ${r.project}]`, r.alias && `@${r.alias}`, r.expiresAt && `(until ${sayWhen(new Date(r.expiresAt), now)})`, r.comment && `# ${r.comment}`];
+        out([r.ip.padEnd(width), r.hosts.join(" "), ...marks.filter(Boolean)].join("  "));
+      }
+    }
   }
   if (!process.stdout.isTTY) return;
   const count = (status        )         => rows.filter((r) => r.status === status).length;
@@ -880,7 +868,7 @@ async function main(argv          )                  {
       else if (all.length === 0) out("There are no backups yet. The first change makes one.");
       else {
         show(
-          [{ title: "#" }, { title: "Saved" }, { title: "Age", optional: true }, { title: "Backup", min: 20 }],
+          [{ title: "#" }, { title: "Saved" }, { title: "Age", drop: 1 }, { title: "Backup", min: 20 }],
           all.map((b, i) => [
             { text: String(i + 1), paint: (t) => paint("bold", t) },
             { text: b.when.toLocaleString() },
@@ -916,7 +904,9 @@ async function main(argv          )                  {
       }
     // falls through
     default: {
-      const plan = planner(command, args, values);
+      const edit = planner(command, args, values);
+      const starts = ["add", "set", "enable", "use"].includes(command);
+      const plan = (doc     )      => (starts ? stamp(doc, edit(doc), startedNow(values)) : edit(doc));
       const flags = [
         ...(values.comment === undefined ? [] : [`--comment=${values.comment}`]),
         ...(values.alias === undefined ? [] : [`--alias=${values.alias}`]),

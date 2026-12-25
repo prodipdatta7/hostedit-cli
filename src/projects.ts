@@ -16,6 +16,7 @@ import { aliasOf, makeLine, noteOf, type Doc, type Issue, type Line } from "./do
 import { CliError, EXIT } from "./errors.ts";
 import * as profiles from "./profiles.ts";
 import { closest } from "./suggest.ts";
+import { withTimes } from "./times.ts";
 import { destination, hostProblem, requireIp, sameIp } from "./validate.ts";
 
 export const FILE = ".hostedit";
@@ -82,7 +83,7 @@ export function read(bytes: Buffer, isProtected: (host: string) => boolean, plat
 
 /** What a project file for these entries looks like. */
 export function write(name: string, lines: readonly Line[]): string {
-  const plain = lines.map((l) => (l.kind === "disabled" ? profiles.turnOn(l) : l)).map((l) => document.printable(l.text).trim());
+  const plain = lines.map((l) => withTimes(l.kind === "disabled" ? profiles.turnOn(l) : l, { since: null, until: null })).map((l) => document.printable(l.text).trim());
   return [`# hostedit:project ${name}`, "# To use these entries, run in this folder: hostedit apply", ...plain, ""].join("\n");
 }
 
@@ -163,6 +164,8 @@ export function apply(doc: Doc, project: Project): Applied {
   });
   for (const e of project.entries) for (const h of e.hosts) names.add(h);
 
+  // An entry that is there as it should be stays, with the time it was turned on.
+  const kept = new Map(old ? doc.lines.slice(old.start + 1, old.end).map((l) => [withTimes(l, { since: null, until: null }).text, l]) : []);
   const present: string[] = [];
   const taken: string[] = [];
   const lines: Line[] = [];
@@ -187,7 +190,8 @@ export function apply(doc: Doc, project: Project): Applied {
     const free = e.alias !== null && !names.has(e.alias) && !aliases.has(e.alias);
     if (e.alias !== null && !free) taken.push(e.alias);
     if (free) aliases.add(e.alias!);
-    lines.push(document.withLabel(makeLine(`${e.ip} ${hosts.join(" ")}`, eol), free ? e.alias : null, e.note));
+    const line = document.withLabel(makeLine(`${e.ip} ${hosts.join(" ")}`, eol), free ? e.alias : null, e.note);
+    lines.push(kept.get(line.text) ?? line);
   }
 
   const before = old ? doc.lines.slice(old.start + 1, old.end).map((l) => l.text) : [];
