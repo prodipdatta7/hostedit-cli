@@ -1,6 +1,6 @@
 /** How the entries look in a terminal: what each column says, and in which color. */
 import { sayLeft, sayWhen } from "./times.ts";
-import { table, type Cell, type Column, type Paint, type Section } from "./table.ts";
+import { table, type Cell, type Column, type Paint, type Section, type Table } from "./table.ts";
 import type { destination } from "./validate.ts";
 
 export type Row = {
@@ -14,6 +14,8 @@ export type Row = {
   note: string;
   profile: string | null;
   project: string | null;
+  /** Set in the live view when it's about to be switched. */
+  change?: "on" | "off";
 };
 
 type Style = Parameters<Paint>[0];
@@ -29,7 +31,7 @@ const PLACES: Record<Row["pointsTo"], [sign: string, style: Style]> = {
 const NOTHING = "–";
 
 /** The entries as a table with a part for each profile and project, or null when the terminal is too narrow. */
-export function draw(rows: readonly Row[], width: number, now: Date, paint: Paint): { lines: string[]; hidden: string[] } | null {
+export function draw(rows: readonly Row[], width: number, now: Date, paint: Paint): Table | null {
   const cells = (r: Row): Cell[] => {
     const off = r.status === "disabled";
     const expired = r.until !== null && r.until <= now;
@@ -37,7 +39,9 @@ export function draw(rows: readonly Row[], width: number, now: Date, paint: Pain
     const tone = (...styles: Style[]) => (t: string) => (off ? paint("dim", t) : styles.reduce((text, s) => paint(s, text), t));
     const cell = (text: string, ...styles: Style[]): Cell => (text === "" ? { text: NOTHING, paint: (t) => paint("dim", t) } : { text, paint: tone(...styles) });
     const [sign, place] = PLACES[r.pointsTo];
-    const status: Cell = off
+    const status: Cell = r.change
+      ? { text: `→ ${r.change}`, paint: (t) => paint("bold", paint("yellow", t)) }
+      : off
       ? { text: "○ off", paint: (t) => paint("dim", t) }
       : expired
         ? { text: "▲ expired", paint: (t) => paint("bold", paint("red", t)) }

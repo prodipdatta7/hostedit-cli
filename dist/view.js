@@ -1,6 +1,8 @@
 /** How the entries look in a terminal: what each column says, and in which color. */
 import { sayLeft, sayWhen } from "./times.js";
-import { table,                                                  } from "./table.js";
+import { table,                                                              } from "./table.js";
+
+
 
 
 
@@ -29,7 +31,7 @@ const PLACES                                                        = {
 const NOTHING = "–";
 
 /** The entries as a table with a part for each profile and project, or null when the terminal is too narrow. */
-export function draw(rows                , width        , now      , paint       )                                               {
+export function draw(rows                , width        , now      , paint       )               {
   const cells = (r     )         => {
     const off = r.status === "disabled";
     const expired = r.until !== null && r.until <= now;
@@ -37,7 +39,9 @@ export function draw(rows                , width        , now      , paint      
     const tone = (...styles         ) => (t        ) => (off ? paint("dim", t) : styles.reduce((text, s) => paint(s, text), t));
     const cell = (text        , ...styles         )       => (text === "" ? { text: NOTHING, paint: (t) => paint("dim", t) } : { text, paint: tone(...styles) });
     const [sign, place] = PLACES[r.pointsTo];
-    const status       = off
+    const status       = r.change
+      ? { text: `→ ${r.change}`, paint: (t) => paint("bold", paint("yellow", t)) }
+      : off
       ? { text: "○ off", paint: (t) => paint("dim", t) }
       : expired
         ? { text: "▲ expired", paint: (t) => paint("bold", paint("red", t)) }

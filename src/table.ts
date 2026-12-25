@@ -1,6 +1,6 @@
 /** Draws a table that fits the terminal. Long cells wrap, so nothing is cut off. */
 
-export type Paint = (style: "bold" | "dim" | "italic" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan", text: string) => string;
+export type Paint = (style: "bold" | "dim" | "italic" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "selected", text: string) => string;
 
 export type Column = {
   title: string;
@@ -64,8 +64,18 @@ function fit(columns: Column[], rows: readonly Cell[][], available: number): num
   return widths;
 }
 
-/** The table as lines of text and the columns left out of it, or null when the terminal is too narrow for one. */
-export function table(columns: Column[], sections: readonly Section[], available: number, paint: Paint): { lines: string[]; hidden: string[] } | null {
+export type Table = {
+  lines: string[];
+  /** The titles of the columns left out. */
+  hidden: string[];
+  /** How many lines the titles take, with the line above them. */
+  head: number;
+  /** Where each row starts and ends in `lines`. */
+  spans: (readonly [from: number, to: number])[];
+};
+
+/** The table as lines of text, or null when the terminal is too narrow for one. */
+export function table(columns: Column[], sections: readonly Section[], available: number, paint: Paint): Table | null {
   const hidden: string[] = [];
   let keep = columns.map((_, i) => i);
   const pick = (cells: Cell[]): Cell[] => keep.map((i) => cells[i]!);
@@ -96,11 +106,17 @@ export function table(columns: Column[], sections: readonly Section[], available
     });
   };
   const lines = [rule("┌", "┬", "┐"), ...line(pick(columns.map((c) => ({ text: c.title, paint: (t) => paint("bold", t) }))), w)];
+  const head = lines.length;
+  const spans: [number, number][] = [];
   for (const s of sections) {
     if (s.heading) lines.push(rule("├", "┴", "┤"), ...line([s.heading], [inside - 2]), rule("├", "┬", "┤"));
     else lines.push(rule("├", "┼", "┤"));
-    for (const row of s.rows) lines.push(...line(pick(row), w));
+    for (const row of s.rows) {
+      const from = lines.length;
+      lines.push(...line(pick(row), w));
+      spans.push([from, lines.length]);
+    }
   }
   lines.push(rule("└", "┴", "┘"));
-  return { lines, hidden };
+  return { lines, hidden, head, spans };
 }

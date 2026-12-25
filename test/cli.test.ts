@@ -233,6 +233,9 @@ test("names the computer relies on need --force", (t) => {
 
 test("wrong usage is exit code 2 and explains itself", (t) => {
   const s = sandbox(t);
+  assert.match(s.run().err, /^hostedit: edit this computer's hosts file/, "without a terminal it shows the help");
+  assert.equal(s.run().code, 2);
+  assert.equal(s.run("__switch", "-1").code, 2, "only hostedit itself uses this");
   for (const args of [["add", "1.1.1.1"], ["frobnicate"], ["constructor"], ["list", "--force"], ["check", "x"], ["add", "1.1.1.1", "*.test"], ["add", "1.1.1.1", "a", "--nope"]]) {
     const r = s.run(...args);
     assert.equal(r.code, 2, args.join(" "));
@@ -656,6 +659,49 @@ test("at a terminal it offers to use administrator rights, and no means no", { s
   }
   assert.doesNotMatch((await ask("", " --json")).out, /\[Y\/n\]/);
   assert.deepEqual(s.others(), []);
+});
+
+test("on its own at a terminal it's a live view, and nothing is written without a yes", { skip: process.platform !== "linux" }, async (t) => {
+  const content = "127.0.0.1 localhost\n1.1.1.1 one.test\n# 2.2.2.2 two.test\n";
+  const s = sandbox(t, content);
+  const command = `stty cols 120 rows 30; exec ${[PROGRAM, ...SCRIPT, "--file", s.file].map((w) => `'${w}'`).join(" ")}`;
+  /** Types each text once what it waits for has appeared after the last one. */
+  const live = (...steps: [waitFor: RegExp, type: string | (() => string)][]) =>
+    new Promise<{ code: number | null; out: string }>((done) => {
+      const p = spawn("script", ["-qec", command, "/dev/null"], { env: { ...s.env, NO_COLOR: "1" } });
+      let out = "";
+      let seen = 0;
+      let step = 0;
+      p.stdout.on("data", (chunk) => {
+        out += chunk;
+        while (step < steps.length && steps[step]![0].test(out.slice(seen))) {
+          seen = out.length;
+          const type = steps[step++]![1];
+          p.stdin.write(typeof type === "string" ? type : type());
+        }
+      });
+      p.on("close", (code) => done({ code, out }));
+    });
+  const DOWN = "\x1b[B";
+  const saved = await live([/► │ ● on[^\n]*localhost/, DOWN], [/► │ ● on[^\n]*one\.test/, " "], [/→ off[^\n]*one\.test/, "two"], [/► │ ○ off[^\n]*two\.test/, " "], [/save 2 changes/, "\r"], [/Make this change\? \[Y\/n\] /, "\n"]);
+  assert.equal(saved.code, 0, saved.out);
+  assert.equal(s.read(), "127.0.0.1 localhost\n# 1.1.1.1 one.test\n2.2.2.2 two.test\n");
+  assert.match(saved.out, /\x1b\[\?1049h[^]*\x1b\[\?25h\x1b\[\?1049l[^]*Make this change/, "the screen is put back first");
+
+  for (const last of ["n\n", "\x03", "\x04"]) {
+    fs.writeFileSync(s.file, content);
+    const no = await live([/► │ ● on[^\n]*localhost/, DOWN], [/► │ ● on[^\n]*one\.test/, " "], [/save 1 change/, "\r"], [/Make this change\? \[Y\/n\] /, last]);
+    assert.equal(no.code, 1, JSON.stringify(last));
+    assert.equal(s.read(), content);
+  }
+  const quit = await live([/► │ ● on[^\n]*localhost/, "\x03"]);
+  assert.equal(quit.code, 0);
+  assert.match(quit.out, /\x1b\[\?1049l/);
+  // What was on the screen isn't what's in the file any more.
+  const moved = `9.9.9.9 new.test\n${content}`;
+  const stale = await live([/► │ ● on[^\n]*localhost/, DOWN], [/► │ ● on[^\n]*one\.test/, " "], [/save 1 change/, () => { fs.writeFileSync(s.file, moved); return "\r"; }]);
+  assert.equal(stale.code, 4, stale.out);
+  assert.equal(s.read(), moved);
 });
 
 test("a read-only file on Windows is reported as such", { skip: process.platform !== "win32" }, (t) => {

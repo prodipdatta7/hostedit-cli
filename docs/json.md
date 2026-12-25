@@ -12,6 +12,7 @@ Fields may be added later, so ignore ones you don't know. None is renamed or rem
 | 2 | The command was typed wrong |
 | 3 | No permission |
 | 4 | Another program changed the file meanwhile |
+| 5 | The change was made, but the timer for `--for` or `--until` couldn't be set, so nothing turns the entry off by itself |
 
 ## Changes: `add`, `set`, `remove`, `disable`, `enable`, `note`, `alias`, `use`, `profile move`, `profile delete`, `apply`, `unapply`, `restore`
 

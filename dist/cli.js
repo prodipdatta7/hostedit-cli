@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { getAsset, isSea } from "node:sea";
-import { createInterface } from "node:readline";
+import { createInterface, emitKeypressEvents } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { complete, script, SHELLS } from "./completion.js";
@@ -13,6 +13,7 @@ import * as document from "./document.js";
 import * as entries from "./entries.js";
 import { ChangedError, CliError, EXIT, INTERNAL, PermissionError,                     } from "./errors.js";
 import { lay, rebuild,                } from "./explain.js";
+import * as live from "./live.js";
 import * as platform from "./platform.js";
 import * as profiles from "./profiles.js";
 import * as projects from "./projects.js";
@@ -28,6 +29,7 @@ const HELP = `hostedit: edit this computer's hosts file safely
 "hed" and "hst" are shorter names for the same command.
 
 Usage
+  hostedit                           Look through the entries and turn them on or off (in a terminal)
   hostedit list [text]               Show the entries, or those containing text
   hostedit add <ip> <host>...        Add names; refuses if one points elsewhere
   hostedit set <ip> <entry>...       Point entries at an address; a new host is added
@@ -149,7 +151,12 @@ const PROTECTED = new Set(["localhost", "localhost.localdomain", "ip6-localhost"
 const SCRIPT = isSea() ? [] : [fileURLToPath(import.meta.url)];
 
 const CODES = { bold: 1, dim: 2, italic: 3, red: 31, green: 32, yellow: 33, blue: 34, magenta: 35, cyan: 36 };
-const paint        = (style, text) => (process.stdout.isTTY && !process.env["NO_COLOR"] ? `\x1b[${CODES[style]}m${text}\x1b[0m` : text);
+function paint(style                      , text        )         {
+  if (!process.stdout.isTTY || process.env["NO_COLOR"]) return text;
+  // A background has to be set again after each style that ends inside it.
+  if (style === "selected") return `\x1b[48;5;236m${text.replaceAll("\x1b[0m", "\x1b[0m\x1b[48;5;236m")}\x1b[0m`;
+  return `\x1b[${CODES[style]}m${text}\x1b[0m`;
+}
 const out = (text        )       => void process.stdout.write(`${text}\n`);
 const usage = (message        , help       = {})           => new CliError(message, EXIT.usage, help);
 const incomplete = (command        , needs        )           => usage(`"hostedit ${command}" needs ${needs}.`, { incomplete: true });
@@ -463,6 +470,90 @@ async function applyProject(path        , given                    , values     
   return EXIT.ok;
 }
 
+/** What the live view runs again with administrator rights. The line numbers are safe, as --expect says which file they're from. */
+const SWITCH = "__switch";
+
+function switched(doc     , lines                   , now      )      {
+  const after = lines.reduce((d, word) => {
+    const m = /^([+-])(\d{1,7})$/.exec(word);
+    if (!m) throw usage(`"${word}" isn't a line to switch.`);
+    return live.flip(d, Number(m[2]), m[1] === "+", isProtected);
+  }, doc);
+  return stamp(doc, after, now);
+}
+
+/** Shows the entries and lets them be switched with the keyboard. What was switched then goes the usual way. */
+async function liveView(values        )                  {
+  const stray = (Object.keys(values)            ).find((o) => !["file", "elevate", "dry-run"].includes(o));
+  if (stray) throw usage(`"hostedit" on its own has no --${stray} option.`);
+  const path = values.file === undefined ? platform.defaultHostsPath() : resolve(values.file);
+  const bytes = store.read(path);
+  const doc = document.parse(bytes);
+  let state = live.start(doc, listed(doc).map(shownRow));
+  const { stdin, stdout } = process;
+  const size = ()                                    => ({ width: stdout.columns || 80, height: stdout.rows || 24 });
+  const show = ()       => void stdout.write(`\x1b[H${live.screen(state, path, size(), new Date(), paint).map((l) => `${l}\x1b[K`).join("\r\n")}\x1b[J`);
+  // The other screen, without a cursor or wrapping, and back to how it was whatever happens.
+  const leave = ()       => {
+    stdin.setRawMode(false);
+    stdout.write("\x1b[?7h\x1b[?25h\x1b[?1049l");
+  };
+  const ended = ()       => {
+    leave();
+    process.exit(EXIT.failed);
+  };
+  await new Promise      ((resolveView, reject) => {
+    const stop = (error          )       => {
+      stdin.off("keypress", onKey);
+      stdin.off("end", onEnd);
+      stdout.off("resize", show);
+      process.off("SIGTERM", ended);
+      process.off("SIGHUP", ended);
+      stdin.pause();
+      leave();
+      if (error) reject(error);
+      else resolveView();
+    };
+    const onEnd = ()       => {
+      state = { ...state, done: "quit" };
+      stop();
+    };
+    const onKey = (text                    , key                                                   )       => {
+      try {
+        state = live.press(state, { ...key, text }, Math.max(1, size().height - 8), isProtected);
+        if (state.done) stop();
+        else show();
+      } catch (e) {
+        stop(e);
+      }
+    };
+    emitKeypressEvents(stdin);
+    stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l");
+    stdin.setRawMode(true);
+    stdin.on("keypress", onKey);
+    stdin.on("end", onEnd);
+    stdout.on("resize", show);
+    process.on("SIGTERM", ended);
+    process.on("SIGHUP", ended);
+    stdin.resume();
+    show();
+  });
+  const words = live.switches(state);
+  if (state.done !== "save" || words.length === 0) return EXIT.ok;
+  const plan = (before        )         => {
+    // The switches are for the lines that were on the screen.
+    if (!before.equals(bytes)) throw new ChangedError(path);
+    return document.serialize(switched(doc, words, startedNow(values)));
+  };
+  const approve = async (rows                           )                   => {
+    showDiff(rows);
+    if (!(await confirm("\nMake this change?"))) throw new CliError("Nothing was changed.");
+    return true;
+  };
+  await change(path, plan, values, () => ["--", SWITCH, ...words], { approve });
+  return EXIT.ok;
+}
+
 /** Writes a project file from a profile. It never touches the hosts file. */
 function exportProfile(path        , args          , values        )       {
   if (args[0] === undefined) throw incomplete("export", "a profile");
@@ -701,24 +792,36 @@ function listProfiles(path        , values        )       {
   for (const i of issues) process.stderr.write(`line ${i.line}: ${i.message}\n`);
 }
 
+
+
+/** Every entry in the file, as "list --json" gives them. */
+function listed(doc     , issues = problems(doc))           {
+  const owner = profiles.owners(doc);
+  const from = projects.owners(doc);
+  const troubled = new Set(issues.map((i) => i.line));
+  return doc.lines.flatMap((l, i) => {
+    if (l.kind !== "entry" && l.kind !== "disabled") return [];
+    const status                = l.kind === "disabled" ? "disabled" : troubled.has(i + 1) ? "problem" : "active";
+    const { since, until } = document.timesOf(l);
+    const comment = document.noteOf(l).replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
+    return [{
+      line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), alias: document.aliasOf(l), comment,
+      profile: owner[i]?.name ?? null, project: from[i] ?? null,
+      startedAt: since && l.kind === "entry" ? since.toISOString() : null, expiresAt: until ? until.toISOString() : null,
+    }];
+  });
+}
+
+const shownRow = (r        )               => ({ ...r, note: r.comment, since: r.startedAt === null ? null : new Date(r.startedAt), until: r.expiresAt === null ? null : new Date(r.expiresAt) });
+
 function list(path        , filter                    , values        , only         )       {
   const doc = document.parse(store.read(path));
   const issues = problems(doc);
   if (only !== undefined) profiles.find(doc, only);
-  const owner = profiles.owners(doc);
-  const from = projects.owners(doc);
-  const troubled = new Set(issues.map((i) => i.line));
   const wanted = filter?.toLowerCase();
-  const rows = doc.lines.flatMap((l, i) => {
-    if (l.kind !== "entry" && (l.kind !== "disabled" || values.active)) return [];
-    const profile = owner[i]?.name ?? null;
-    if (only !== undefined && profile !== only) return [];
-    const status                = l.kind === "disabled" ? "disabled" : troubled.has(i + 1) ? "problem" : "active";
-    const alias = document.aliasOf(l);
-    const { since, until } = document.timesOf(l);
-    const comment = document.noteOf(l).replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
-    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), alias, comment, profile, project: from[i] ?? null, startedAt: since && l.kind === "entry" ? since.toISOString() : null, expiresAt: until ? until.toISOString() : null };
-    return !wanted || [row.ip, row.status, row.pointsTo, comment, alias ?? "", profile ?? "", row.project ?? "", ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
+  const rows = listed(doc, issues).filter((r) => {
+    if ((r.status === "disabled" && values.active) || (only !== undefined && r.profile !== only)) return false;
+    return !wanted || [r.ip, r.status, r.pointsTo, r.comment, r.alias ?? "", r.profile ?? "", r.project ?? "", ...r.hosts].some((s) => s.toLowerCase().includes(wanted));
   });
   if (values.json) return out(JSON.stringify(rows, null, 2));
 
@@ -726,9 +829,7 @@ function list(path        , filter                    , values        , only    
     out(only !== undefined ? `Profile ${only} is empty.` : filter ? `No entries match "${filter}".` : 'There are no entries yet. Add one with: hostedit add 127.0.0.1 api.test');
   } else {
     const now = new Date();
-    const time = (iso               )              => (iso === null ? null : new Date(iso));
-    const shown = ()        => rows.map((r) => ({ ...r, note: r.comment, since: time(r.startedAt), until: time(r.expiresAt) }));
-    const drawn = process.stdout.isTTY ? draw(shown(), process.stdout.columns || 80, now, paint) : null;
+    const drawn = process.stdout.isTTY ? draw(rows.map(shownRow), process.stdout.columns || 80, now, paint) : null;
     if (process.stdout.isTTY) out(paint("dim", path));
     if (drawn) {
       for (const line of drawn.lines) out(line);
@@ -870,9 +971,15 @@ async function main(argv          )                  {
     process.stdout.write(HELP);
     return EXIT.ok;
   }
+  if (!typed && someoneThere(values)) return liveView(values);
   if (!typed) {
     process.stderr.write(HELP);
     return EXIT.usage;
+  }
+  if (typed === SWITCH && values.expect !== undefined) {
+    const path = resolve(values.file ?? platform.defaultHostsPath());
+    await change(path, (before) => document.serialize(switched(document.parse(before), args, startedNow(values))), values, () => []);
+    return EXIT.ok;
   }
   const command = ALIASES[typed] ?? typed;
   const allowed = Object.hasOwn(COMMANDS, command) ? COMMANDS[command]  : null;

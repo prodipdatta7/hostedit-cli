@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0
+
+- `list` has a new look: a part for each profile and project, a color for each kind of destination, and columns for the
+  alias, when an entry was turned on and when it ends. The line number is gone from the table; `--json` still has it.
+- `--for 2h` and `--until 2027-01-15` turn an entry off by itself, with `add`, `set` and `enable`. This sets a timer in the
+  system's scheduler, which runs a small script that only administrators can change. It goes away with the last end time.
+- `hostedit` on its own in a terminal opens a live view: arrow keys to move, typing to filter, Space to turn entries on
+  or off, and Enter to save after a look at the change. In scripts it still prints the help.
+- hostedit now notes in an entry's comment when it was turned on, such as `# (since 2026-12-25 10:30Z)`.
+- With `--json`, `list` has `startedAt` and `expiresAt`. The new exit code 5 means the change was made, but the timer
+  couldn't be set.
+
+The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
+macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.
+
 ## 0.9.0
 
 - Project files: commit a `.hostedit` file with the hosts entries a project needs, and everyone else runs `hostedit apply`.

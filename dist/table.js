@@ -64,8 +64,18 @@ function fit(columns          , rows                   , available        )     
   return widths;
 }
 
-/** The table as lines of text and the columns left out of it, or null when the terminal is too narrow for one. */
-export function table(columns          , sections                    , available        , paint       )                                               {
+
+
+
+
+
+
+
+
+
+
+/** The table as lines of text, or null when the terminal is too narrow for one. */
+export function table(columns          , sections                    , available        , paint       )               {
   const hidden           = [];
   let keep = columns.map((_, i) => i);
   const pick = (cells        )         => keep.map((i) => cells[i] );
@@ -96,11 +106,17 @@ export function table(columns          , sections                    , available
     });
   };
   const lines = [rule("┌", "┬", "┐"), ...line(pick(columns.map((c) => ({ text: c.title, paint: (t) => paint("bold", t) }))), w)];
+  const head = lines.length;
+  const spans                     = [];
   for (const s of sections) {
     if (s.heading) lines.push(rule("├", "┴", "┤"), ...line([s.heading], [inside - 2]), rule("├", "┬", "┤"));
     else lines.push(rule("├", "┼", "┤"));
-    for (const row of s.rows) lines.push(...line(pick(row), w));
+    for (const row of s.rows) {
+      const from = lines.length;
+      lines.push(...line(pick(row), w));
+      spans.push([from, lines.length]);
+    }
   }
   lines.push(rule("└", "┴", "┘"));
-  return { lines, hidden };
+  return { lines, hidden, head, spans };
 }

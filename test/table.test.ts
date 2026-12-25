@@ -32,6 +32,8 @@ test("a heading goes across, and columns leave one at a time", () => {
   const sections = [{ heading: { text: "Part one" }, rows: [[{ text: "aaaa" }, { text: "bbbb" }, { text: "cccc" }]] }];
   assert.deepEqual(table(three, sections, 80, plain), {
     hidden: [],
+    head: 2,
+    spans: [[5, 6]],
     lines: ["┌──────┬──────┬──────┐", "│ A    │ B    │ C    │", "├──────┴──────┴──────┤", "│ Part one           │", "├──────┬──────┬──────┤", "│ aaaa │ bbbb │ cccc │", "└──────┴──────┴──────┘"],
   });
   assert.deepEqual(table(three, sections, 20, plain)!.hidden, ["C"]);

@@ -63,7 +63,7 @@ hostedit list -f practice
 hostedit backups -f practice
 ```
 
-You should see `shop.test` become active, then disabled, then active again after `restore`.
+You should see `shop.test` on, then off, then on again after `restore`.
 
 ### 2. Try the real hosts file
 
@@ -131,23 +131,67 @@ hostedit restore 3                    # number 3 in the backups list
 In a terminal, `list` draws a table:
 
 ```
-┌────────────┬─────────────────┬───────────┬───────────────┬──────────────┬──────┐
-│ Status     │ Host            │ Address   │ Points to     │ Note         │ Line │
-├────────────┼─────────────────┼───────────┼───────────────┼──────────────┼──────┤
-│ ● active   │ api.test        │ 127.0.0.1 │ this computer │ shop project │ 24   │
-│ ▲ problem  │ api.test        │ 127.0.0.2 │ this computer │              │ 25   │
-│ ○ disabled │ db.staging.test │ 10.0.0.5  │ local network │              │ 26   │
-└────────────┴─────────────────┴───────────┴───────────────┴──────────────┴──────┘
-2 active  •  1 disabled  •  last backup 5 minutes ago
-▲ line 25: api.test points to 127.0.0.2, but line 24 says 127.0.0.1
+┌────────┬───────────┬───────┬───────────┬─────────────────┬──────────────┬────────────┬──────────────┐
+│ Status │ Host      │ Alias │ Address   │ Points to       │ Started at   │ Expires on │ Note         │
+├────────┴───────────┴───────┴───────────┴─────────────────┴──────────────┴────────────┴──────────────┤
+│ Your entries  ● 2 of 3 on                                                                           │
+├────────┬───────────┬───────┬───────────┬─────────────────┬──────────────┬────────────┬──────────────┤
+│ ● on   │ api.test  │ api   │ 127.0.0.1 │ ⌂ this computer │ today 10:30  │ in 3 days  │ shop project │
+│ ● on   │ db.test   │ –     │ 10.0.0.5  │ ↔ local network │ 20 Dec 16:00 │ –          │ –            │
+│ ○ off  │ old.test  │ –     │ 10.0.0.7  │ ↔ local network │ –            │ –          │ –            │
+├────────┴───────────┴───────┴───────────┴─────────────────┴──────────────┴────────────┴──────────────┤
+│ Project blog  ● on                                                                                  │
+├────────┬───────────┬───────┬───────────┬─────────────────┬──────────────┬────────────┬──────────────┤
+│ ● on   │ blog.test │ –     │ 127.0.0.1 │ ⌂ this computer │ today 08:30  │ –          │ –            │
+└────────┴───────────┴───────┴───────────┴─────────────────┴──────────────┴────────────┴──────────────┘
+3 active  •  1 disabled  •  last backup 5 minutes ago
 ```
 
-It fits itself to the window, and prints plain lines when piped to another program. `NO_COLOR=1` turns colors off.
+Your own entries come first, then each profile and project. The color of an address says where it leads.
+In a narrow window some columns are left out, and a line below says which. Piped to another program,
+it prints plain lines. `NO_COLOR=1` turns colors off.
+
+"Started at" is when hostedit last turned the entry on or changed its address, so it's empty for entries made by hand.
+hostedit keeps it in the entry's comment, such as `# (since 2026-12-25 10:30Z)`.
 
 A note belongs to its line, so names that share a line share the note.
 `add` never moves a name that already points elsewhere. `set` does.
 `hostedit --help` lists every option and exit code.
 For scripts, add `--json`: [docs/json.md](docs/json.md) describes what you get.
+
+## Look through the entries and switch them
+
+Type `hostedit` (or `hed`) on its own in a terminal:
+
+| Key | What it does |
+| --- | --- |
+| ↑ ↓, Page Up, Page Down, Home, End | Move |
+| Space | Turn the entry on or off |
+| Letters and digits | Show only the entries that contain them; Backspace and Esc undo that |
+| Enter | Save. It shows the change and asks first |
+| Esc, Ctrl+C | Leave without saving |
+
+## Turn an entry off by itself
+
+```
+hostedit add 127.0.0.1 api.test --for 2h            # or 30m, 7d, 2w
+hostedit enable api.test --until 2027-01-15         # to the end of that day
+hostedit enable api.test --until "2027-01-15 18:00"
+hostedit enable api.test --until never              # keep it on after all
+```
+
+When the time is up, the entry is turned off, not deleted: `hostedit enable api.test` brings it back.
+If the computer is off or asleep then, it happens soon after it's back on. Restart the browser if it still goes to the old place.
+
+This needs administrator rights, because hostedit sets a timer in the system's own scheduler: Task Scheduler on Windows,
+launchd on macOS and systemd on Linux. macOS may tell you that a background item was added.
+
+- The timer runs a small script and never hostedit itself. The script is in a folder that only administrators can change:
+  `C:\Program Files\hostedit-timer`, `/Library/Application Support/hostedit` or `/var/lib/hostedit`.
+  If others could change it there, no timer is set and hostedit says so.
+- All the script can do is turn off entries that have an end time. It makes a backup first.
+- The timer and the script go away with the last end time. Without `--for` or `--until` they're never there.
+- On Linux without systemd, and with `--file`, nothing turns the entry off. `list` and `check` say when its time is up.
 
 ## Use a short name or a note instead of the host
 
