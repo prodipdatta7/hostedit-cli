@@ -205,6 +205,46 @@ In the hosts file, a profile is a block between two comments. You can edit it by
 # hostedit:end
 ```
 
+## Share a project's entries
+
+Commit the entries a project needs with the project, so nobody has to copy them from a wiki.
+Make the file once, in the project's folder, from a profile you have:
+
+```
+hostedit export shop
+```
+
+This makes a file named `.hostedit`. It's an ordinary hosts file with a name at the top, so you can write it by hand too:
+
+```
+# hostedit:project shop
+127.0.0.1 shop.test api.shop.test
+127.0.0.1 admin.shop.test # @admin the back office
+```
+
+Everyone who clones the project then runs, in its folder or one inside it:
+
+```
+hostedit apply                        # shows the change, asks, and adds the entries
+hostedit unapply                      # takes them out again
+```
+
+Run `apply` again when the file has changed: entries that are gone from it go from your hosts file too.
+Several projects can be applied at once. If one needs a name you already send elsewhere, it's refused and nothing changes.
+
+**A project file can come from anyone, so look at what `apply` shows you.** It never touches `localhost` or your computer's
+own name, and it warns about addresses on the internet, since whoever runs those gets what you send to these names.
+Nothing is applied by itself when you clone, install or open a folder.
+
+In a setup script, use `hostedit apply --check` to stop with exit code 1 if the entries aren't up to date. For example, in `package.json`:
+
+```json
+"scripts": { "predev": "hostedit apply --check" }
+```
+
+`hostedit apply --yes` agrees without asking, so use it only for projects you trust. It still refuses addresses on the
+internet unless you add `--allow-public`.
+
 ## Complete commands with Tab
 
 Set it up once, then press Tab to complete commands, options and the names in your hosts file.

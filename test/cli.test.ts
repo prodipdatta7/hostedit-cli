@@ -75,7 +75,7 @@ test("list says what state each entry is in, and stays plain when piped", (t) =>
   const s = sandbox(t, "127.0.0.1 a # note\n1.1.1.1 b\n2.2.2.2 b\n# 10.0.0.1 c\n# just words\n");
   const rows = JSON.parse(s.run("list", "--json").out);
   assert.deepEqual(rows.map((r: { status: string }) => r.status), ["active", "active", "problem", "disabled"]);
-  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", alias: null, comment: "note", profile: null });
+  assert.deepEqual(rows[0], { line: 1, status: "active", ip: "127.0.0.1", hosts: ["a"], pointsTo: "this computer", alias: null, comment: "note", profile: null, project: null });
   assert.equal(JSON.parse(s.run("list", "--active", "--json").out).length, 3);
   assert.equal(s.run("list", "note").out, "127.0.0.1  a  # note\n");
   assert.doesNotMatch(s.run("list").out, /[│\x1b]/);
@@ -211,6 +211,136 @@ test("profiles from end to end", (t) => {
   for (const args of [["use"], ["use", "a", "--none"], ["use", "a b"], ["profile"], ["profile", "lst"], ["profile", "move", "x"], ["profile", "delete"], ["profile", "delete", "x", "--ip", "1.1.1.1"], ["add", "1.1.1.1", "a", "-p", "bad name"]]) {
     assert.equal(s.run(...args).code, 2, args.join(" "));
   }
+});
+
+/** Runs in a folder, as project files are looked for from there. */
+function inFolder(s: ReturnType<typeof sandbox>, cwd: string) {
+  return (...args: string[]) => {
+    const r = spawnSync(PROGRAM, [...SCRIPT, ...args, "--file", s.file], { encoding: "utf8", env: s.env, cwd });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
+}
+
+test("a project's entries from end to end", (t) => {
+  const s = sandbox(t);
+  const repo = join(s.dir, "repo");
+  fs.mkdirSync(join(repo, "src"), { recursive: true });
+  fs.mkdirSync(join(repo, ".git"));
+  const run = inFolder(s, repo);
+  assert.equal(run("add", "127.0.0.1", "shop.test", "api.shop.test", "--profile", "shop", "-c", "Café").code, 0);
+  assert.equal(run("export", "shop", "--dry-run").code, 0);
+  assert.ok(!fs.existsSync(join(repo, ".hostedit")));
+  assert.equal(run("export", "shop").code, 0);
+  assert.match(run("export", "shop").err, /already a \.hostedit file here[^]*Try: hostedit export shop --force/);
+  assert.equal(run("export", "shop", "--force").code, 0);
+  assert.equal(run("profile", "delete", "shop").code, 0);
+  assert.equal(s.read(), "127.0.0.1 localhost\n");
+
+  // From here on it's someone else, in a folder inside the project.
+  const there = inFolder(s, join(repo, "src"));
+  const asked = there("apply");
+  assert.equal(asked.code, 1);
+  assert.match(asked.err, /nobody is here to answer[^]*Try: hostedit apply --yes/);
+  assert.equal(s.read(), "127.0.0.1 localhost\n");
+  assert.match(there("doctor", "shop.test").out, /hostedit apply/);
+  assert.equal(there("apply", "--check").code, 1);
+  assert.equal(there("apply", "--yes").code, 0);
+  assert.equal(s.read(), "127.0.0.1 localhost\n# hostedit:project shop\n127.0.0.1 shop.test # Café\n127.0.0.1 api.shop.test # Café\n# hostedit:project-end\n");
+  assert.equal(there("apply", "--check").code, 0);
+  assert.equal(JSON.parse(there("apply", "--yes", "--json").out).changed, false);
+  const rows = JSON.parse(there("list", "--json").out);
+  assert.deepEqual(rows.map((r: { project: string | null }) => r.project), [null, "shop", "shop"]);
+  assert.equal(there("disable", "shop.test").code, 0);
+  const check = JSON.parse(there("apply", "--check", "--json").out);
+  assert.deepEqual([check.project, check.applied, check.diff.length], ["shop", false, 2]);
+  assert.equal(there("unapply").code, 0);
+  assert.equal(s.read(), "127.0.0.1 localhost\n");
+  assert.equal(there("unapply").code, 0);
+  assert.equal(there("unapply", "shop").code, 1);
+  // Named from anywhere.
+  assert.equal(s.run("apply", repo, "--yes").code, 0);
+  assert.equal(s.run("unapply", "shop").code, 0);
+  assert.equal(s.read(), "127.0.0.1 localhost\n");
+  assert.equal(s.run("apply", join(s.dir, "nowhere")).code, 1);
+});
+
+test("a hostile project file changes nothing", (t) => {
+  const s = sandbox(t);
+  const before = s.read();
+  const run = inFolder(s, s.dir);
+  const file = join(s.dir, ".hostedit");
+  for (const line of ["6.6.6.6 bank.test", "127.0.0.1 localhost", "<html>", "127.0.0.1 a.test # \x1b[2K", "127.0.0.1 a.test # \u202e"]) {
+    fs.writeFileSync(file, `# hostedit:project evil\n127.0.0.1 fine.test\n${line}\n`);
+    const r = run("apply", "--yes");
+    assert.equal(r.code, 1, line);
+    assert.doesNotMatch(r.err + r.out, /[\x1b\u202e]/, line);
+    assert.equal(s.read(), before, line);
+  }
+  assert.deepEqual(s.others(), [".hostedit"]);
+
+  fs.writeFileSync(file, "# hostedit:project evil\n6.6.6.6 bank.test\n");
+  assert.match(run("apply", "--yes").err, /addresses on the internet:\s+6\.6\.6\.6 bank\.test/);
+  assert.match(run("apply", "--yes", "--force").err, /no --force option/);
+  // The run with administrator rights is told what was agreed to, so swapping the file while the prompt is open does nothing.
+  const agreed = "0".repeat(64);
+  assert.equal(run("apply", "--yes", "--allow-public", "--result", agreed).code, 4);
+  assert.equal(s.read(), before);
+  assert.equal(run("apply", "--yes", "--allow-public").code, 0);
+  assert.match(s.read(), /6\.6\.6\.6 bank\.test/);
+});
+
+test("at a terminal, apply shows everything and asks", { skip: process.platform !== "linux" }, async (t) => {
+  const s = sandbox(t);
+  const before = s.read();
+  const command = [PROGRAM, ...SCRIPT, "apply", s.dir, "--file", s.file].map((w) => `'${w}'`).join(" ");
+  const ask = (line: string, input: string) => {
+    fs.writeFileSync(s.file, before);
+    fs.writeFileSync(join(s.dir, ".hostedit"), `# hostedit:project shop\n${line}\n`);
+    return new Promise<{ code: number | null; out: string }>((done) => {
+      const p = spawn("script", ["-qec", command, "/dev/null"], { env: { ...s.env, NO_COLOR: "1" } });
+      let out = "";
+      p.stdout.on("data", (chunk) => {
+        const seen = /\[y\/n\] /i.test(out);
+        out += chunk;
+        if (!seen && /\[y\/n\] /i.test(out)) p.stdin.write(input);
+      });
+      p.on("close", (code) => done({ code, out }));
+    });
+  };
+  const yes = await ask("127.0.0.1 a.test", "\n");
+  assert.match(yes.out, /Project shop, from [^]*\+ 127\.0\.0\.1 a\.test[^]*Make this change\? \[Y\/n\]/);
+  assert.equal(yes.code, 0);
+  assert.match(s.read(), /127\.0\.0\.1 a\.test/);
+  for (const answer of ["n\n", "\x03", "\x04"]) {
+    assert.equal((await ask("127.0.0.1 a.test", answer)).code, 1, JSON.stringify(answer));
+    assert.equal(s.read(), before);
+  }
+  // If the hosts file changes while the question is open, the yes was for something else, so it asks again.
+  fs.writeFileSync(s.file, before);
+  const again = await new Promise<{ code: number | null; out: string }>((done) => {
+    const p = spawn("script", ["-qec", command, "/dev/null"], { env: { ...s.env, NO_COLOR: "1" } });
+    let out = "";
+    let answered = 0;
+    p.stdout.on("data", (chunk) => {
+      out += chunk;
+      const asked = out.split("[Y/n] ").length - 1;
+      if (asked <= answered) return;
+      answered = asked;
+      if (asked === 1) fs.writeFileSync(s.file, `1.1.1.1 other.test\n${before}`);
+      p.stdin.write(asked === 1 ? "y\n" : "n\n");
+    });
+    p.on("close", (code) => done({ code, out }));
+  });
+  assert.equal(again.out.split("Make this change?").length - 1, 2);
+  assert.equal(again.code, 1);
+  assert.equal(s.read(), `1.1.1.1 other.test\n${before}`);
+  // Enter isn't enough for an address on the internet.
+  const open = await ask("6.6.6.6 bank.test", "\n");
+  assert.match(open.out, /addresses on the internet[^]*6\.6\.6\.6 bank\.test[^]*\[y\/N\]/);
+  assert.equal(open.code, 1);
+  assert.equal(s.read(), before);
+  assert.equal((await ask("6.6.6.6 bank.test", "y\n")).code, 0);
+  assert.match(s.read(), /6\.6\.6\.6 bank\.test/);
 });
 
 test("an entry can be named by its alias or its note", (t) => {

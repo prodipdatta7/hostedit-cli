@@ -1,6 +1,6 @@
 /** Turns an error into something to act on: what went wrong, and the command that would have worked. */
 import { parseArgs } from "node:util";
-import type { Try } from "./errors.ts";
+import { INTERNAL, type Try } from "./errors.ts";
 
 type Options = Readonly<Record<string, { readonly type: "string" | "boolean"; readonly short?: string }>>;
 
@@ -30,7 +30,7 @@ export function rebuild(argv: readonly string[], options: Options, allowed: (com
   const extra = attempt.with ?? [];
   const known = attempt.run ? allowed(attempt.run[0]!) : null;
   const kept = tokens.flatMap((t) => {
-    if (t.kind !== "option" || t.name === "expect" || (known && !known.includes(t.name)) || extra.includes(`--${t.name}`)) return [];
+    if (t.kind !== "option" || INTERNAL.includes(t.name) || (known && !known.includes(t.name)) || extra.includes(`--${t.name}`)) return [];
     return t.value === undefined ? [t.rawName] : [t.rawName, String(t.value)];
   });
   const flags = [...extra, ...kept];

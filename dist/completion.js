@@ -1,6 +1,8 @@
 /** Shell completion: the scripts for each shell, and the suggestions they ask hostedit for. */
 import { aliasOf,          } from "./document.js";
+import { INTERNAL } from "./errors.js";
 import { NONE, owners, scan } from "./profiles.js";
+import { scan as scanProjects } from "./projects.js";
 import { hostProblem } from "./validate.js";
 
 /** What the program can be called by, as in package.json. */
@@ -131,7 +133,7 @@ export function complete(words                   , current        , setup       
   if (waiting !== undefined) return [];
   if (command === undefined) return offer(typed.startsWith("-") ? ["--help", "--version"] : Object.keys(setup.commands));
   if (!Object.hasOwn(setup.commands, command)) return [];
-  if (typed.startsWith("-")) return offer([...setup.commands[command] .filter((o) => o !== "expect"), "help"].map((o) => `--${o}`));
+  if (typed.startsWith("-")) return offer([...setup.commands[command] .filter((o) => !INTERNAL.includes(o)), "help"].map((o) => `--${o}`));
   switch (command) {
     case "add":
     case "set":
@@ -148,6 +150,9 @@ export function complete(words                   , current        , setup       
       const ready = doc.lines.filter((l, i) => l.kind === "disabled" && (!owner[i] || owner[i].on));
       return offer(ready.flatMap((l) => [aliasOf(l) ?? [], l.hosts.filter((h) => hostProblem(h) === null)].flat()));
     }
+    case "unapply":
+      return rest.length === 0 ? offer(scanProjects(setup.read(file)).projects.map((p) => p.name)) : [];
+    case "export":
     case "use":
       return rest.length === 0 ? offer(names()) : [];
     case "profile":

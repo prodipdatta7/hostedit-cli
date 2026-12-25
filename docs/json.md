@@ -8,12 +8,12 @@ Fields may be added later, so ignore ones you don't know. None is renamed or rem
 | Code | Meaning |
 | --- | --- |
 | 0 | Done, or nothing needed doing |
-| 1 | It failed, or `check` or `doctor` found a problem |
+| 1 | It failed, `check` or `doctor` found a problem, or `apply --check` found a difference |
 | 2 | The command was typed wrong |
 | 3 | No permission |
 | 4 | Another program changed the file meanwhile |
 
-## Changes: `add`, `set`, `remove`, `disable`, `enable`, `note`, `alias`, `use`, `profile move`, `profile delete`, `restore`
+## Changes: `add`, `set`, `remove`, `disable`, `enable`, `note`, `alias`, `use`, `profile move`, `profile delete`, `apply`, `unapply`, `restore`
 
 ```json
 {
@@ -35,7 +35,23 @@ Fields may be added later, so ignore ones you don't know. None is renamed or rem
 - `restored`: the backup that `restore` put back, and `null` for the other commands.
 - `note`: something worth knowing, such as the entry's profile being off, or `null`. It's for people, so don't match on it.
 
+`apply` needs `--yes` here, as nobody can be asked.
+
 With `--elevate`, macOS and Linux may ask for a password in the terminal.
+
+## `apply --check`
+
+```json
+{ "ok": true, "project": "shop", "source": "/home/me/shop/.hostedit", "applied": false, "diff": [{ "sign": "+", "line": 12, "text": "127.0.0.1 shop.test" }] }
+```
+
+`applied` is whether the hosts file has the project's entries as they are in its file. If not, the exit code is 1 and `diff` is what `apply` would change.
+
+## `export`
+
+```json
+{ "ok": true, "project": "shop", "path": "/home/me/shop/.hostedit", "entries": 2, "dryRun": false }
+```
 
 ## Errors
 
@@ -51,7 +67,7 @@ asking a person: they're guesses. The message is for people and may be reworded,
 These print a plain list, `[]` when there's nothing.
 
 - `list`: `line`, `status` (`active`, `disabled` or `problem`), `ip`, `hosts`, `pointsTo`,
-  `comment` (the note, without the alias), `alias` and `profile`, which are `null` for an entry without one
+  `comment` (the note, without the alias), `alias`, `profile` and `project`, which are `null` for an entry without one
 - `profile show <name>`: the same as `list`, for one profile
 - `profile list`: `name`, `status` (`on` or `off`), `entries` (how many)
 - `check`: `line`, `message`

@@ -37,6 +37,9 @@ export class PermissionError extends CliError {
   }
 }
 
+/** Options that only hostedit itself uses, when it runs again with administrator rights. */
+export const INTERNAL: readonly string[] = ["expect", "result"];
+
 /** The file on disk is no longer the one the change was planned against. */
 export class ChangedError extends CliError {
   constructor(path: string) {

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0
+
+- Project files: commit a `.hostedit` file with the hosts entries a project needs, and everyone else runs `hostedit apply`.
+  It shows the change and asks first. `hostedit unapply` takes the entries out again.
+- `hostedit export <profile>` makes that file from a profile you have.
+- `hostedit apply --check` changes nothing and exits 1 if the entries aren't up to date, for setup scripts.
+- A project file is never trusted: names your computer relies on are refused, addresses on the internet are pointed out and
+  need a typed yes, and what gets written is exactly what you agreed to.
+- `list` shows which project an entry is from, and `doctor` says when a missing name is in the project's file.
+
+The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
+macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.
+
 ## 0.8.0
 
 - Errors are laid out in layers: what went wrong, the change you asked for, and the command to run instead.

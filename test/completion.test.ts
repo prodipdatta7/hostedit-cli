@@ -13,7 +13,7 @@ const HOSTS = "127.0.0.1 localhost shop.test\n10.0.0.1 api.test\n::1 api.test\n#
 
 const ask = (words: string[], current = "", content = HOSTS) =>
   complete(words, current, {
-    commands: { list: ["json"], add: ["file", "expect"], set: [], remove: ["all"], disable: [], enable: [], note: [], alias: [], use: [], profile: [], doctor: [], restore: [], completion: [] },
+    commands: { list: ["json"], add: ["file", "expect"], set: [], remove: ["all"], disable: [], enable: [], note: [], alias: [], use: [], profile: [], unapply: [], export: [], apply: ["yes", "result"], doctor: [], restore: [], completion: [] },
     aliases: { rm: "remove" },
     valued: { "-f": "file", "--file": "file", "--ip": "ip", "-c": "comment", "-p": "profile", "--alias": "alias" },
     read: (file) => parse(Buffer.from(file ? `1.1.1.1 from-${file}.test\n` : content)),
@@ -32,6 +32,9 @@ test("commands, then what each one takes", () => {
   assert.deepEqual(ask(["use"], "", grouped), ["one", "two"]);
   assert.deepEqual(ask(["profile"]), ["list", "show", "move", "delete"]);
   assert.deepEqual(ask(["profile", "delete"], "t", grouped), ["two"]);
+  assert.deepEqual(ask(["export"], "", grouped), ["one", "two"]);
+  assert.deepEqual(ask(["unapply"], "", "# hostedit:project shop\n1.1.1.1 a\n# hostedit:project-end\n"), ["shop"]);
+  assert.deepEqual(ask(["apply"], "--"), ["--yes", "--help"]);
   // One in a profile that's off can't be enabled by itself.
   assert.deepEqual(ask(["enable"], "", "# 1.1.1.1 a\n# hostedit:profile off\n# 2.2.2.2 b\n# hostedit:end\n# hostedit:profile on\n# 3.3.3.3 c\n4.4.4.4 d\n# hostedit:end\n"), ["a", "c"]);
   assert.deepEqual(ask(["profile", "move", "one"], "", grouped), ["a"]);

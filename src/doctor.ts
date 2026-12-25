@@ -6,6 +6,7 @@ import { isIP } from "node:net";
 import { win32 } from "node:path";
 import type { Doc } from "./document.ts";
 import { owners } from "./profiles.ts";
+import { owners as projectsOf } from "./projects.ts";
 import { isLoopback, sameIp } from "./validate.ts";
 
 export type Check = {
@@ -41,11 +42,12 @@ export function diagnose({ host, doc, resolved, whyNot, proxies, wsl, platform }
   const checks: Check[] = [];
   const add = (name: Check["name"], status: Check["status"], message: string, next: string | null = null): void => void checks.push({ name, status, message, next });
   const owner = owners(doc);
-  const numbered = doc.lines.map((l, i) => ({ ...l, line: i + 1, profile: owner[i] ?? null }));
+  const project = projectsOf(doc);
+  const numbered = doc.lines.map((l, i) => ({ ...l, line: i + 1, profile: owner[i] ?? null, project: project[i] ?? null }));
   const named = numbered.filter((l) => l.hosts.some((h) => h.toLowerCase() === host));
   const active = named.filter((l) => l.kind === "entry");
   const disabled = named.filter((l) => l.kind === "disabled");
-  const where = (lines: typeof named): string => list(lines.map((l) => `line ${l.line}`));
+  const where = (lines: typeof named): string => list(lines.map((l) => `line ${l.line}${l.project ? `, from project ${l.project}` : ""}`));
 
   if (active.length > 0) {
     add("entry", "ok", `${host} points to ${list(active.map((l) => l.ip))} in the hosts file (${where(active)}).`);

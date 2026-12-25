@@ -91,6 +91,6 @@ export function runElevated(program: string, args: string[], platform: NodeJS.Pl
   if (status === EXIT.permission && platform === "win32") {
     throw new PermissionError("Windows refused the change even with administrator rights. Security software may be guarding the file.");
   }
-  if (status === EXIT.changed) throw new CliError("The hosts file changed in the meantime, so nothing was written. Run the command again.", EXIT.changed);
+  if (status === EXIT.changed) throw new CliError("Something changed in the meantime, so nothing was written. Run the command again.", EXIT.changed);
   throw new CliError("The change wasn't made with administrator rights.", EXIT.permission);
 }

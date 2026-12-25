@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
-import { readFileSync } from "node:fs";
-import { resolve as absolute } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve as absolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runElevated } from "../dist/platform.js";
 import { sha256 } from "../dist/store.js";
@@ -101,6 +102,37 @@ hostedit("use", "second", "--elevate");
 assert.equal(await resolve("switch.hostedit.test"), "10.11.12.22");
 hostedit("use", "--none", "--elevate");
 assert.equal(doctor("switch.hostedit.test").entry, "problem");
+
+// A project's entries, through the elevation step, from a folder with an awkward name.
+const project = join(mkdtempSync(join(tmpdir(), "hostedit-")), "it's a shop & more");
+mkdirSync(project);
+const file = join(project, ".hostedit");
+writeFileSync(file, "# hostedit:project shop\n10.11.12.51 shop.hostedit.test\n");
+hostedit("apply", project, "--yes", "--elevate");
+assert.equal(await resolve("shop.hostedit.test"), "10.11.12.51");
+hostedit("apply", project, "--check");
+// Swapped after it was agreed to: refused.
+writeFileSync(file, "# hostedit:project shop\n10.11.12.52 shop.hostedit.test\n");
+const current = readFileSync(path);
+assert.throws(() => runElevated(program, [...script, "--file", path, "--expect", sha256(current), "--result", sha256(current), "--yes", "--", "apply", file]), /changed in the meantime/);
+assert.deepEqual(readFileSync(path), current);
+if (process.platform === "linux") {
+  // One Enter for the change, and then sudo without a second question.
+  const command = [program, ...script, "apply"].map((w) => `'${w}'`).join(" ");
+  const asked = spawnSync("script", ["-qec", command, "/dev/null"], { encoding: "utf8", input: "\n", cwd: project });
+  console.log(asked.stdout);
+  assert.match(asked.stdout, /Make this change\?/);
+  assert.doesNotMatch(asked.stdout, /administrator rights now\?/);
+  assert.equal(asked.status, 0);
+  assert.equal(await resolve("shop.hostedit.test"), "10.11.12.52");
+  // Someone else's file in a folder above this one is left alone.
+  mkdirSync(join(project, "inside"));
+  assert.equal(spawnSync("sudo", ["chown", "nobody", file]).status, 0);
+  const theirs = spawnSync(program, [...script, "apply", "--check"], { encoding: "utf8", cwd: join(project, "inside") });
+  assert.match(theirs.stderr, /belongs to another user/);
+}
+hostedit("unapply", "shop", "--elevate");
+assert.equal(doctor("shop.hostedit.test").entry, "problem");
 
 const backups = JSON.parse(hostedit("backups", "--json"));
 hostedit("restore", backups.at(-1).name, "--elevate");

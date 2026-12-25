@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
-import { hostname } from "node:os";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { getAsset, isSea } from "node:sea";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -11,10 +11,11 @@ import { examine, type Check } from "./doctor.ts";
 import * as document from "./document.ts";
 import type { Doc } from "./document.ts";
 import * as entries from "./entries.ts";
-import { ChangedError, CliError, EXIT, PermissionError, type Help, type Try } from "./errors.ts";
+import { ChangedError, CliError, EXIT, INTERNAL, PermissionError, type Help, type Try } from "./errors.ts";
 import { lay, rebuild, type Explained } from "./explain.ts";
 import * as platform from "./platform.ts";
 import * as profiles from "./profiles.ts";
+import * as projects from "./projects.ts";
 import * as store from "./store.ts";
 import { closest } from "./suggest.ts";
 import { table, type Cell, type Column, type Paint } from "./table.ts";
@@ -38,6 +39,11 @@ Usage
   hostedit profile move <name> <entry>...
                                      Move entries you already have into a profile
   hostedit profile delete <name>     Delete a profile and its entries
+  hostedit apply [folder]            Use the entries in a project's .hostedit file (from this
+                                     folder or one above it), after showing them and asking
+  hostedit unapply [project]         Take a project's entries out again
+  hostedit export <profile> [project]
+                                     Make a .hostedit file here from a profile
   hostedit check                     Look for broken, repeated or clashing lines
   hostedit doctor <entry>            Find out why a name doesn't go where you expect
   hostedit backups                   List the automatic backups
@@ -59,9 +65,13 @@ Options
       --ip <ip>        Only the entry with this address (remove, disable, enable, note, alias)
   -p, --profile <name> Work on the entries in a profile; "none" means those in no profile
                        (add, set, remove, disable, enable, note, alias). "add" makes it if needed
+  -y, --yes            Don't ask first, for scripts (apply)
+      --allow-public   With --yes, also accept addresses on the internet (apply)
+      --check          Change nothing; exit 1 if the entries aren't up to date (apply)
   -a, --all            Delete disabled entries too (remove)
       --active         Leave out disabled entries (list)
-      --force          Allow changes to localhost and this computer's own name
+      --force          Allow changes to localhost and this computer's own name;
+                       replace a .hostedit file that is there already (export)
       --json           Machine-readable output, for errors too
   -f, --file <path>    Work on another file
   -h, --help           Show this help
@@ -82,6 +92,9 @@ const OPTIONS = {
   ip: { type: "string" },
   profile: { type: "string", short: "p" },
   none: { type: "boolean" },
+  yes: { type: "boolean", short: "y" },
+  "allow-public": { type: "boolean" },
+  check: { type: "boolean" },
   all: { type: "boolean", short: "a" },
   active: { type: "boolean" },
   force: { type: "boolean" },
@@ -91,10 +104,11 @@ const OPTIONS = {
   version: { type: "boolean", short: "v" },
   // Set by hostedit itself when it runs again with administrator rights.
   expect: { type: "string" },
+  result: { type: "string" },
 } as const;
 
 type Option = keyof typeof OPTIONS;
-const WRITE: Option[] = ["dry-run", "elevate", "json", "file", "expect"];
+const WRITE: Option[] = ["dry-run", "elevate", "json", "file", "expect", "result"];
 const COMMANDS: Record<string, Option[]> = {
   list: ["active", "json", "file"],
   add: [...WRITE, "comment", "note", "alias", "profile", "force"],
@@ -106,6 +120,9 @@ const COMMANDS: Record<string, Option[]> = {
   alias: [...WRITE, "clear", "ip", "profile"],
   use: [...WRITE, "none", "force"],
   profile: [...WRITE, "ip", "force"],
+  apply: [...WRITE, "yes", "allow-public", "check"],
+  unapply: WRITE,
+  export: ["dry-run", "json", "file", "force"],
   check: ["json", "file"],
   doctor: ["json", "file"],
   backups: ["json", "file"],
@@ -148,7 +165,7 @@ function parseCommandLine(argv: string[]) {
   } catch (e) {
     const message = (e as Error).message.split(". ")[0]!;
     const typed = /^Unknown option '--([^']+)'/.exec(message)?.[1];
-    throw usage(message.replace(/\.?$/, "."), instead(typed, optionsOf(argv).filter((o) => o !== "expect"), "--"));
+    throw usage(message.replace(/\.?$/, "."), instead(typed, optionsOf(argv).filter((o) => !INTERNAL.includes(o)), "--"));
   }
 }
 
@@ -213,6 +230,18 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
     if ((args.length === 1) === (values.none ?? false)) throw incomplete("use", "one profile, or --none");
     const name = values.none ? null : profiles.requireProfile(args[0]!);
     return (doc) => guardGroup(doc, profiles.use(doc, name), values);
+  }
+  if (command === "unapply") {
+    const given = args[0] === undefined ? null : projects.requireProject(args[0]);
+    const file = given === null ? nearestProject() : null;
+    if (given === null && file === null) throw incomplete("unapply", "a project, unless you're in its folder");
+    const name = given ?? readProject(file!).name;
+    args[0] = name;
+    return (doc) => {
+      // Asked by name, a project that isn't there is likely a typo. In its folder, it's just not applied.
+      if (given === null && !projects.scan(doc).projects.some((p) => p.name === name)) return doc;
+      return guardGroup(doc, projects.drop(doc, name), values);
+    };
   }
   if (command === "profile") {
     const [action, given, ...names] = args;
@@ -304,6 +333,122 @@ function planner(command: string, args: string[], values: Values): (doc: Doc) =>
   );
 }
 
+const isProtected = (host: string): boolean => PROTECTED.has(host);
+
+/** The nearest project file: in this folder, or one above it up to the top of the repository or the home folder. */
+function nearestProject(): string | null {
+  for (let folder = process.cwd(); ; folder = dirname(folder)) {
+    const file = join(folder, projects.FILE);
+    if (existsSync(file)) {
+      // In a shared place such as /tmp, anyone can leave a file for others to run into.
+      const users = [0, process.getuid?.(), Number(process.env["SUDO_UID"])];
+      if (folder !== process.cwd() && process.getuid && !users.includes(statSync(file).uid)) {
+        throw new CliError(`${file} belongs to another user, so it isn't used unless you name it.`, EXIT.failed, { tip: `If you trust it, run: hostedit apply ${folder}` });
+      }
+      return file;
+    }
+    if (existsSync(join(folder, ".git")) || folder === homedir() || folder === dirname(folder)) return null;
+  }
+}
+
+function projectFile(given: string | undefined): string {
+  if (given !== undefined) {
+    const path = resolve(given);
+    if (!existsSync(path)) throw new CliError(`There is no ${path}`);
+    const file = statSync(path).isDirectory() ? join(path, projects.FILE) : path;
+    if (!existsSync(file)) throw new CliError(`There is no ${projects.FILE} file in ${path}`);
+    return file;
+  }
+  const found = nearestProject();
+  if (!found) throw new CliError(`There is no ${projects.FILE} file in this folder or the project around it.`, EXIT.failed, { tip: "To make one from a profile, run: hostedit export <profile>" });
+  return found;
+}
+
+function readProject(file: string): projects.Project {
+  // Not a pipe or a device, which could keep this waiting forever.
+  if (!statSync(file).isFile()) throw new CliError(`${file} isn't a file.`);
+  return projects.read(readFileSync(file), isProtected);
+}
+
+async function applyProject(path: string, given: string | undefined, values: Values): Promise<number> {
+  if (values.check && (values.yes || values["dry-run"] || values.elevate)) throw usage("--check changes nothing, so it goes without --yes, --dry-run and --elevate.");
+  const source = projectFile(given);
+  // Read once. What's shown, agreed to and written all come from this.
+  const project = readProject(source);
+  let last: projects.Applied | null = null;
+  const plan = (doc: Doc): Doc => (last = projects.apply(doc, project)).doc;
+
+  if (values.check) {
+    const before = document.parse(store.read(path));
+    const rows = document.diff(before, plan(before)).map((row) => ({ ...row, text: document.printable(row.text) }));
+    if (values.json) json({ ok: true, project: project.name, source, applied: rows.length === 0, diff: rows });
+    else if (rows.length === 0) out(`Project ${project.name} is up to date.`);
+    else {
+      out(`Project ${project.name} isn't up to date. "hostedit apply" would make this change:`);
+      showDiff(rows);
+    }
+    return rows.length === 0 ? EXIT.ok : EXIT.failed;
+  }
+
+  const approve = async (rows: document.DiffRow[] | null): Promise<boolean> => {
+    const { exposed } = last!;
+    const list = exposed.map((e) => `\n  ${e}`).join("");
+    if (values.yes) {
+      if (exposed.length === 0 || values["allow-public"]) return false;
+      throw new CliError(`This project sends names to addresses on the internet:${list}\nNothing was changed.`, EXIT.failed, {
+        tip: "Whoever runs those addresses would get what you send to these names. If that's right, look at it with\n\"hostedit apply\" and answer yes. A script can add --allow-public.",
+      });
+    }
+    if (!someoneThere(values)) {
+      throw new CliError("\"apply\" shows the change and asks first, but nobody is here to answer.\nNothing was changed.", EXIT.failed, { tries: [{ with: ["--yes"] }], tip: "--yes agrees without looking, so use it only for projects you trust." });
+    }
+    out(`Project ${paint("bold", project.name)}, from ${source}\n`);
+    // All of it, however long: this is what someone says yes to.
+    for (const row of rows ?? []) out(paint(row.sign === "+" ? "green" : "red", `  ${row.sign} ${row.text}`));
+    if (exposed.length > 0) out(`\n${paint("yellow", "▲ These go to addresses on the internet. Whoever runs those gets what you send to these names:")}${list}`);
+    if (!(await confirm("\nMake this change?", exposed.length === 0))) throw new CliError("Nothing was changed.");
+    return true;
+  };
+  const hint = (): string | null => {
+    const { present, taken } = last!;
+    const said = [
+      ...(present.length > 0 ? [`Left out, as the hosts file has ${present.length > 1 ? "them" : "it"} already: ${present.slice(0, 5).join(", ")}${present.length > 5 ? ` and ${present.length - 5} more` : ""}.`] : []),
+      ...(taken.length > 0 ? [`You use ${taken.join(", ")} for something else, so the project's entries go without ${taken.length > 1 ? "those aliases" : "that alias"}.`] : []),
+    ];
+    return said.join(" ") || null;
+  };
+  // Only used after a yes, to all of it. The real path, as an administrator on Windows doesn't see the same mapped drives.
+  const rerun = (): string[] => ["--yes", ...(last!.exposed.length > 0 ? ["--allow-public"] : []), "--", "apply", realpathSync.native(source)];
+  await change(path, (before) => document.serialize(plan(document.parse(before))), values, rerun, { hint, approve });
+  return EXIT.ok;
+}
+
+/** Writes a project file from a profile. It never touches the hosts file. */
+function exportProfile(path: string, args: string[], values: Values): void {
+  if (args[0] === undefined) throw incomplete("export", "a profile");
+  const doc = document.parse(store.read(path));
+  const profile = profiles.find(doc, profiles.requireProfile(args[0]));
+  const name = projects.requireProject(args[1] ?? profile.name);
+  const lines = doc.lines.slice(profile.start + 1, profile.end).filter((l) => l.kind === "entry" || l.kind === "disabled");
+  if (lines.length === 0) throw new CliError(`Profile ${profile.name} is empty.`);
+  const text = projects.write(name, lines);
+  // The same rules as for the people who will use it, so they won't be refused what this made.
+  projects.read(Buffer.from(text), isProtected);
+  const file = resolve(projects.FILE);
+  if (!values["dry-run"]) {
+    try {
+      writeFileSync(file, text, { flag: values.force ? "w" : "wx" });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      throw new CliError(`There is already a ${projects.FILE} file here. --force replaces it.`, EXIT.failed, { tries: [{ with: ["--force"] }] });
+    }
+  }
+  if (values.json) return json({ ok: true, project: name, path: file, entries: lines.length, dryRun: values["dry-run"] ?? false });
+  out(values["dry-run"] ? `Dry run, ${file} would be:\n` : `Made ${file}\n`);
+  for (const line of text.trimEnd().split("\n")) out(`  ${line}`);
+  if (!values["dry-run"]) out("\nCommit it with the project. Others then run: hostedit apply");
+}
+
 /** The lines that change, or null when a damaged file is replaced and there are none to compare. */
 function changedLines(before: Buffer, after: Buffer): document.DiffRow[] | null {
   try {
@@ -328,28 +473,29 @@ function showDiff(rows: document.DiffRow[] | null): void {
 
 const WSL_NOTE = "WSL rebuilds this file when it restarts, unless generateHosts=false is set in /etc/wsl.conf.";
 
-/** Asks a yes or no question. Enter means yes, and closing it in any way means no. */
-function confirm(question: string): Promise<boolean> {
+/** Asks a yes or no question. Enter means yes unless told otherwise, and closing it in any way means no. */
+function confirm(question: string, enter = true): Promise<boolean> {
   return new Promise((done) => {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
     let answer: string | null = null;
     rl.on("SIGINT", () => rl.close());
     rl.on("close", () => {
       if (answer === null) process.stderr.write("\n");
-      done(answer !== null && /^\s*(y|yes)?\s*$/i.test(answer));
+      done(answer !== null && (answer.trim() === "" ? enter : /^\s*(y|yes)\s*$/i.test(answer)));
     });
-    rl.question(question, (typed) => {
+    rl.question(`${question} ${enter ? "[Y/n]" : "[y/N]"} `, (typed) => {
       answer = typed;
       rl.close();
     });
   });
 }
 
-/** Whether a person is there to answer, and administrator rights would be news. */
-function canAsk(values: Values): boolean {
-  if (values.json || values.expect !== undefined || process.env["HOSTEDIT_ELEVATE"] === "0" || process.getuid?.() === 0) return false;
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY);
-}
+/** Whether a person is there to answer. */
+const someoneThere = (values: Values): boolean =>
+  !values.json && values.expect === undefined && Boolean(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY);
+
+/** Whether to offer administrator rights: not to someone who has them, or doesn't want the question. */
+const mayOffer = (values: Values): boolean => someoneThere(values) && process.env["HOSTEDIT_ELEVATE"] !== "0" && process.getuid?.() !== 0;
 
 /** Lays an error out for the person at the terminal, or in plain lines for a program. */
 function showError(e: Explained, asJson = false): void {
@@ -358,21 +504,34 @@ function showError(e: Explained, asJson = false): void {
 }
 
 /** Makes the change, or shows it, and says what happened. */
-async function change(path: string, plan: (before: Buffer) => Buffer, values: Values, rerun: string[], restored: string | null = null, hint: (after: Doc) => string | null = () => null): Promise<void> {
+type More = {
+  /** The backup being put back. */
+  restored?: string;
+  /** What to know about the change once it's made. */
+  hint?: (after: Doc) => string | null;
+  /** Shows the change and gets a yes before it's made, or throws. True when a person said it. */
+  approve?: (rows: document.DiffRow[] | null) => Promise<boolean>;
+};
+
+async function change(path: string, plan: (before: Buffer) => Buffer, values: Values, rerun: () => string[], more: More = {}): Promise<void> {
+  const restored = more.restored ?? null;
+  let approved: { change: string; inPerson: boolean } | null = null;
   for (let attempt = 1; ; attempt++) {
     const before = store.read(path);
     if (values.expect !== undefined && store.sha256(before) !== values.expect) throw new ChangedError(path);
     const after = plan(before);
+    // What a person agreed to is what gets written, or nothing is.
+    if (values.result !== undefined && store.sha256(after) !== values.result) throw new ChangedError(path);
     const same = after.equals(before);
     const wsl = /^# This file was automatically generated by WSL/m.test(after.toString("latin1")) && !values["dry-run"] && !same;
-    const note = [...(wsl ? [WSL_NOTE] : []), restored === null ? hint(document.parse(after)) : null].filter((n) => n !== null).join(" ") || null;
+    const note = [...(wsl ? [WSL_NOTE] : []), restored === null ? (more.hint?.(document.parse(after)) ?? null) : null].filter((n) => n !== null).join(" ") || null;
     const rows = same ? [] : changedLines(before, after);
     const result = (changed: boolean, backup: string | null): void =>
       json({ ok: true, changed, dryRun: values["dry-run"] ?? false, path, restored, backup, diff: rows, note });
     const report = (title: string): void => {
       if (values.json) return;
       out(title);
-      showDiff(rows);
+      if (!approved?.inPerson) showDiff(rows);
     };
     const finish = (text: string): void => {
       out(text);
@@ -386,6 +545,10 @@ async function change(path: string, plan: (before: Buffer) => Buffer, values: Va
       return;
     }
     platform.assertNotReadOnly(path);
+    if (more.approve && approved?.change !== JSON.stringify(rows)) {
+      approved = null;
+      approved = { change: JSON.stringify(rows), inPerson: await more.approve(rows) };
+    }
 
     let backup: store.Backup | undefined;
     try {
@@ -393,15 +556,15 @@ async function change(path: string, plan: (before: Buffer) => Buffer, values: Va
     } catch (e) {
       if (e instanceof ChangedError && values.expect === undefined && attempt < 5) continue;
       if (!(e instanceof PermissionError)) throw e;
-      const elevate = values.elevate || (process.env["HOSTEDIT_ELEVATE"] === "1" && values.expect === undefined);
+      const elevate = values.elevate || (process.env["HOSTEDIT_ELEVATE"] === "1" && values.expect === undefined) || (approved?.inPerson && mayOffer(values));
       if (elevate) report(`Asking for administrator rights to change ${path}`);
       else {
         const refused = { tries: [{ with: ["-e"] }], tip: platform.permissionHint() };
-        if (!canAsk(values)) throw new PermissionError(`${e.message}\nNothing was changed.`, { ...refused, change: summary(rows) });
+        if (!mayOffer(values)) throw new PermissionError(`${e.message}\nNothing was changed.`, { ...refused, change: summary(rows) });
         showError({ message: e.message, change: summary(rows), suggestions: [] });
-        if (!(await confirm("\nRun it with administrator rights now? [Y/n] "))) throw new PermissionError("Nothing was changed.", refused);
+        if (!(await confirm("\nRun it with administrator rights now?"))) throw new PermissionError("Nothing was changed.", refused);
       }
-      platform.runElevated(process.execPath, [...SCRIPT, "--file", path, "--expect", store.sha256(before), ...rerun]);
+      platform.runElevated(process.execPath, [...SCRIPT, "--file", path, "--expect", store.sha256(before), "--result", store.sha256(after), ...rerun()]);
       if (!store.read(path).equals(after)) throw new CliError(`${path} doesn't hold the expected content. Run "hostedit check" and "hostedit backups".`);
       const saved = store.backups(path)[0]?.name ?? null;
       return values.json ? result(true, saved) : finish(`Done. Backup: ${saved ?? "not found"}`);
@@ -439,7 +602,7 @@ function ago(when: Date): string {
 }
 
 /** Everything wrong with the file, in the order of its lines. */
-const problems = (doc: Doc): document.Issue[] => [...document.check(doc), ...profiles.scan(doc).issues, ...entries.check(doc)].sort((a, b) => a.line - b.line);
+const problems = (doc: Doc): document.Issue[] => [...document.check(doc), ...profiles.scan(doc).issues, ...projects.scan(doc).issues, ...entries.check(doc)].sort((a, b) => a.line - b.line);
 
 function listProfiles(path: string, values: Values): void {
   const { profiles: all, issues } = profiles.scan(document.parse(store.read(path)));
@@ -463,6 +626,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
   const issues = problems(doc);
   if (only !== undefined) profiles.find(doc, only);
   const owner = profiles.owners(doc);
+  const from = projects.owners(doc);
   const troubled = new Set(issues.map((i) => i.line));
   const wanted = filter?.toLowerCase();
   const rows = doc.lines.flatMap((l, i) => {
@@ -472,8 +636,8 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
     const status = l.kind === "disabled" ? "disabled" : troubled.has(i + 1) ? "problem" : "active";
     const alias = document.aliasOf(l);
     const comment = document.noteOf(l).replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
-    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), alias, comment, profile };
-    return !wanted || [row.ip, row.status, row.pointsTo, comment, alias ?? "", profile ?? "", ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
+    const row = { line: i + 1, status, ip: l.ip, hosts: l.hosts.map(document.printable), pointsTo: destination(l.ip), alias, comment, profile, project: from[i] ?? null };
+    return !wanted || [row.ip, row.status, row.pointsTo, comment, alias ?? "", profile ?? "", row.project ?? "", ...row.hosts].some((s) => s.toLowerCase().includes(wanted)) ? [row] : [];
   });
   if (values.json) return out(JSON.stringify(rows, null, 2));
 
@@ -486,6 +650,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
     const tone = { active: "green", disabled: "dim", problem: "yellow" } as const;
     const grouped = rows.some((r) => r.profile !== null);
     const aliased = rows.some((r) => r.alias !== null);
+    const shared = rows.some((r) => r.project !== null);
     const cells = sorted.map((r): Cell[] => {
       const status = r.status as keyof typeof mark;
       const quiet = (style: Parameters<Paint>[0] | null) => (t: string) =>
@@ -497,6 +662,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
         { text: r.ip, paint: quiet("cyan") },
         { text: r.pointsTo, paint: quiet(null) },
         ...(grouped ? [{ text: r.profile ?? "", paint: quiet(null) }] : []),
+        ...(shared ? [{ text: r.project ?? "", paint: quiet(null) }] : []),
         { text: r.comment, paint: quiet(null) },
         { text: String(r.line), paint: quiet("dim") },
       ];
@@ -508,6 +674,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
       { title: "Address" },
       { title: "Points to", optional: true },
       ...(grouped ? [{ title: "Profile", min: 8 }] : []),
+      ...(shared ? [{ title: "Project", min: 8 }] : []),
       { title: "Note", min: 10 },
       { title: "Line", optional: true },
     ];
@@ -515,7 +682,7 @@ function list(path: string, filter: string | undefined, values: Values, only?: s
     show(columns, cells, () => {
       // Not Math.max(...): a block list has more rows than a call can take arguments.
       const width = rows.reduce((max, r) => Math.max(max, r.ip.length), 0);
-      return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.profile ? `  [${r.profile}]` : ""}${r.alias ? `  @${r.alias}` : ""}${r.comment ? `  # ${r.comment}` : ""}`);
+      return rows.map((r) => `${r.ip.padEnd(width)}  ${r.hosts.join(" ")}${r.status === "disabled" ? "  (disabled)" : ""}${r.profile ? `  [${r.profile}]` : ""}${r.project ? `  [project ${r.project}]` : ""}${r.alias ? `  @${r.alias}` : ""}${r.comment ? `  # ${r.comment}` : ""}`);
     });
   }
   if (!process.stdout.isTTY) return;
@@ -589,6 +756,7 @@ function examples(command: string, args: string[], file: string | undefined): Tr
     case "disable":
     case "doctor":
     case "use":
+    case "export":
       return real([command]).map((name) => ({ run: [command, name] }));
     case "profile":
       return args[0] === "show" ? real(["profile", "show"]).map((name) => ({ run: ["profile", "show", name] })) : [];
@@ -653,7 +821,7 @@ async function main(argv: string[]): Promise<number> {
   if (!allowed) throw usage(`There is no command "${typed}".`, instead(typed, Object.keys(COMMANDS)));
   const stray = (Object.keys(values) as Option[]).find((o) => !allowed.includes(o));
   if (stray) throw usage(`"hostedit ${command}" has no --${stray} option.`);
-  const most = { list: 1, restore: 1, use: 1, doctor: 1, completion: 1, check: 0, backups: 0, path: 0 }[command] ?? Infinity;
+  const most = { list: 1, restore: 1, use: 1, apply: 1, unapply: 1, export: 2, doctor: 1, completion: 1, check: 0, backups: 0, path: 0 }[command] ?? Infinity;
   if (values.note !== undefined) {
     if (values.comment !== undefined) throw usage("--note and --comment are the same option. Use one of them.");
     values.comment = values.note;
@@ -677,11 +845,25 @@ async function main(argv: string[]): Promise<number> {
       const doc = document.parse(store.read(path));
       const host = entries.hostOf(doc, args[0]);
       const checks = await examine(host, doc, path === platform.defaultHostsPath());
+      const near = nearestProject();
+      const entry = checks.find((c) => c.name === "entry" && c.status === "problem");
+      if (entry && near && !doc.lines.some((l) => l.hosts.some((h) => h.toLowerCase() === host))) {
+        try {
+          if (readProject(near).entries.some((e) => e.hosts.includes(host))) entry.next = "It's in this project's file. Use it: hostedit apply";
+        } catch {
+          // "apply" explains what's wrong with the file.
+        }
+      }
       const healthy = !checks.some((c) => c.status === "problem");
       if (values.json) json({ ok: true, host, healthy, checks });
       else showChecks(checks);
       return healthy ? EXIT.ok : EXIT.failed;
     }
+    case "apply":
+      return applyProject(path, args[0], values);
+    case "export":
+      exportProfile(path, args, values);
+      return EXIT.ok;
     case "list":
       list(path, args[0], values);
       return EXIT.ok;
@@ -715,7 +897,7 @@ async function main(argv: string[]): Promise<number> {
       const backup = pickBackup(path, args[0]);
       if (values.expect === undefined && !values.json) out(`Restoring ${backup.name}`);
       const bytes = store.read(backup.path);
-      await change(path, () => bytes, values, ["restore", backup.name], backup.name);
+      await change(path, () => bytes, values, () => ["restore", backup.name], { restored: backup.name });
       return EXIT.ok;
     }
     // Two of the profile commands only read. The others are changes like any other.
@@ -745,7 +927,7 @@ async function main(argv: string[]): Promise<number> {
         ...(values.clear ? ["--clear"] : []),
         ...(values.force ? ["--force"] : []),
       ];
-      await change(path, (before) => document.serialize(plan(document.parse(before))), values, [...flags, "--", command, ...args], null, (after) => notInEffect(command, args, values.profile, after));
+      await change(path, (before) => document.serialize(plan(document.parse(before))), values, () => [...flags, "--", command, ...args], { hint: (after) => notInEffect(command, args, values.profile, after) });
       return EXIT.ok;
     }
   }
