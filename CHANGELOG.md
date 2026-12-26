@@ -11,6 +11,7 @@
 - hostedit now notes in an entry's comment when it was turned on, such as `# (since 2026-12-25 10:30Z)`.
 - With `--json`, `list` has `startedAt` and `expiresAt`. The new exit code 5 means the change was made, but the timer
   couldn't be set.
+- Many hostedit commands running at the same moment no longer make one give up with "the file changed" (exit code 4).
 
 The programs that run without Node.js are attached too. **They're still a preview and aren't signed**, so Windows and
 macOS may warn about them or block them. On Linux they need `libatomic`: `sudo apt install libatomic1` on Ubuntu or Debian.

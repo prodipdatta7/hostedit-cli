@@ -703,7 +703,8 @@ async function change(path        , plan                            , values    
       if (retime && !timer.hasRights()) throw new PermissionError("Setting when an entry ends needs administrator rights");
       backup = store.commit(path, before, after);
     } catch (e) {
-      if (e instanceof ChangedError && values.expect === undefined && attempt < 5) continue;
+      // Each try is lost only to a change someone else completed, so this ends once they are done.
+      if (e instanceof ChangedError && values.expect === undefined && attempt < 100) continue;
       if (!(e instanceof PermissionError)) throw e;
       const elevate = values.elevate || (process.env["HOSTEDIT_ELEVATE"] === "1" && values.expect === undefined) || (approved?.inPerson && mayOffer(values));
       if (elevate) report(`Asking for administrator rights to change ${path}`);
